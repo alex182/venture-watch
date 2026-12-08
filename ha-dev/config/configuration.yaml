@@ -1,11 +1,25 @@
+# Venture Watch dev Home Assistant. Throwaway instance with fake lights (T2).
+# Integrations are listed explicitly instead of default_config to keep this
+# instance small and deterministic (no cloud, discovery, or Bluetooth).
+homeassistant:
+  name: Venture Dev
+  unit_system: metric
+  time_zone: UTC
+  country: US
+  currency: USD
+  internal_url: http://homeassistant:8123
 
-# Loads default set of integrations. Do not remove.
-default_config:
-
-# Load frontend themes from the themes folder
 frontend:
-  themes: !include_dir_merge_named themes
+config:
+person:
+history:
+logbook:
+logger:
+  default: warning
 
-automation: !include automations.yaml
+input_boolean: !include helpers/input_boolean.yaml
+input_number: !include helpers/input_number.yaml
+input_button: !include helpers/input_button.yaml
+template: !include template.yaml
 script: !include scripts.yaml
-scene: !include scenes.yaml
+automation: !include automations.yaml

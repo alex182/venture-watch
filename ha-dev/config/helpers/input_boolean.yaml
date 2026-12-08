@@ -1,0 +1,9 @@
+# Backing state for the fake lights in template.yaml.
+living_room_power:
+  name: Living Room power
+kitchen_power:
+  name: Kitchen power
+bedroom_power:
+  name: Bedroom power
+porch_power:
+  name: Porch power

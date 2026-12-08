@@ -1,0 +1,34 @@
+notify_watch:
+  alias: Notify watch
+  description: >-
+    Send a notification to the Venture Watch. Fires the event
+    venture_watch_notify, which the companion app listens for.
+  mode: queued
+  fields:
+    title:
+      description: Short title (the watch shows up to 32 characters)
+      required: true
+      example: Front door
+      selector: {text: {}}
+    message:
+      description: Body text (the watch shows up to 160 characters)
+      required: true
+      example: The front door was opened
+      selector: {text: {multiline: true}}
+    priority:
+      description: low, normal or high. The watch vibrates for normal and high.
+      default: normal
+      selector:
+        select:
+          options: [low, normal, high]
+    tag:
+      description: Optional. A new notification with the same tag replaces the old one.
+      example: front_door
+      selector: {text: {}}
+  sequence:
+    - event: venture_watch_notify
+      event_data:
+        title: "{{ title }}"
+        message: "{{ message }}"
+        priority: "{{ priority | default('normal') }}"
+        tag: "{{ tag | default('') }}"

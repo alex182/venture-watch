@@ -1,0 +1,22 @@
+# Brightness 0-255 for the dimmable fake lights (HA's native light scale).
+living_room_brightness:
+  name: Living Room brightness
+  min: 0
+  max: 255
+  step: 1
+  initial: 180
+  mode: slider
+kitchen_brightness:
+  name: Kitchen brightness
+  min: 0
+  max: 255
+  step: 1
+  initial: 255
+  mode: slider
+bedroom_brightness:
+  name: Bedroom brightness
+  min: 0
+  max: 255
+  step: 1
+  initial: 64
+  mode: slider

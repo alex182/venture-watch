@@ -25,3 +25,4 @@ local.properties
 .idea/
 .vscode/
 ha-dev/config/secrets.yaml
+ha-dev/.credentials

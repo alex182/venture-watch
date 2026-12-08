@@ -1,0 +1,59 @@
+# Fake lights backed by input_boolean / input_number helpers.
+- light:
+    - name: Living Room
+      unique_id: venture_dev_living_room
+      state: "{{ is_state('input_boolean.living_room_power', 'on') }}"
+      level: "{{ states('input_number.living_room_brightness') | int(0) }}"
+      turn_on:
+        - action: input_boolean.turn_on
+          target: {entity_id: input_boolean.living_room_power}
+      turn_off:
+        - action: input_boolean.turn_off
+          target: {entity_id: input_boolean.living_room_power}
+      set_level:
+        - action: input_number.set_value
+          target: {entity_id: input_number.living_room_brightness}
+          data: {value: "{{ brightness }}"}
+        - action: "input_boolean.turn_{{ 'on' if brightness | int(0) > 0 else 'off' }}"
+          target: {entity_id: input_boolean.living_room_power}
+    - name: Kitchen
+      unique_id: venture_dev_kitchen
+      state: "{{ is_state('input_boolean.kitchen_power', 'on') }}"
+      level: "{{ states('input_number.kitchen_brightness') | int(0) }}"
+      turn_on:
+        - action: input_boolean.turn_on
+          target: {entity_id: input_boolean.kitchen_power}
+      turn_off:
+        - action: input_boolean.turn_off
+          target: {entity_id: input_boolean.kitchen_power}
+      set_level:
+        - action: input_number.set_value
+          target: {entity_id: input_number.kitchen_brightness}
+          data: {value: "{{ brightness }}"}
+        - action: "input_boolean.turn_{{ 'on' if brightness | int(0) > 0 else 'off' }}"
+          target: {entity_id: input_boolean.kitchen_power}
+    - name: Bedroom
+      unique_id: venture_dev_bedroom
+      state: "{{ is_state('input_boolean.bedroom_power', 'on') }}"
+      level: "{{ states('input_number.bedroom_brightness') | int(0) }}"
+      turn_on:
+        - action: input_boolean.turn_on
+          target: {entity_id: input_boolean.bedroom_power}
+      turn_off:
+        - action: input_boolean.turn_off
+          target: {entity_id: input_boolean.bedroom_power}
+      set_level:
+        - action: input_number.set_value
+          target: {entity_id: input_number.bedroom_brightness}
+          data: {value: "{{ brightness }}"}
+        - action: "input_boolean.turn_{{ 'on' if brightness | int(0) > 0 else 'off' }}"
+          target: {entity_id: input_boolean.bedroom_power}
+    - name: Porch
+      unique_id: venture_dev_porch
+      state: "{{ is_state('input_boolean.porch_power', 'on') }}"
+      turn_on:
+        - action: input_boolean.turn_on
+          target: {entity_id: input_boolean.porch_power}
+      turn_off:
+        - action: input_boolean.turn_off
+          target: {entity_id: input_boolean.porch_power}

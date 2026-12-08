@@ -1,0 +1,3 @@
+test_watch_notify:
+  name: Test watch notification
+  icon: mdi:watch-vibrate

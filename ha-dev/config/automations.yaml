@@ -1,1 +1,17 @@
-[]
+- id: venture_dev_test_notify
+  alias: Test watch notification button
+  description: Pressing input_button.test_watch_notify sends a test notification to the watch.
+  triggers:
+    - trigger: state
+      entity_id: input_button.test_watch_notify
+  conditions:
+    - condition: template
+      # Skip startup/reload (from_state is none or unavailable); a first press goes from "unknown".
+      value_template: "{{ trigger.from_state is not none and trigger.from_state.state != 'unavailable' }}"
+  actions:
+    - action: script.notify_watch
+      data:
+        title: Test
+        message: "Test notification sent at {{ now().strftime('%H:%M:%S') }}"
+        priority: normal
+        tag: test
