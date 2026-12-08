@@ -211,7 +211,7 @@ On every connection (first connect and each reconnect), the phone:
 7. sends `state` for every item in the list;
 8. sends queued `notify` messages, oldest first.
 
-The phone queues `notify` messages while disconnected. The queue holds at most 10 (the oldest is dropped first). A queued notify with the same `tag` as a newer one is replaced. `notify_clear` for a tag removes it from the queue as well.
+The phone queues `notify` messages while disconnected. The queue holds at most 20 (the oldest is dropped first) and drops messages queued more than 30 minutes ago; both are app settings (T12). A queued notify with the same `tag` as a newer one is replaced. `notify_clear` for a tag removes it from the queue as well.
 
 After the sequence, the phone sends `entities` and states again when the favorites change, `state` whenever Home Assistant reports a change to a favorite, and `notify` as notifications arrive.
 

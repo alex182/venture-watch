@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -68,12 +69,14 @@ import androidx.navigation.compose.rememberNavController
 import com.venturewatch.companion.BuildConfig
 import com.venturewatch.companion.R
 import com.venturewatch.companion.VentureApplication
+import com.venturewatch.companion.notify.NotifyStore
 import com.venturewatch.companion.ui.components.BigButton
 import com.venturewatch.companion.ui.components.highVisibilityFocus
 import com.venturewatch.companion.ui.home.HomeRoute
 import com.venturewatch.companion.ui.lights.LightsScreen
 import com.venturewatch.companion.ui.lights.LightsViewModel
 import com.venturewatch.companion.ui.screens.LogScreen
+import com.venturewatch.companion.ui.settings.NotificationSettingsSection
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
 import com.venturewatch.companion.ui.theme.MinTouchTarget
@@ -81,6 +84,7 @@ import com.venturewatch.companion.ui.theme.VentureColors
 import com.venturewatch.companion.ui.watch.VirtualWatchActions
 import com.venturewatch.companion.ui.watch.VirtualWatchContent
 import com.venturewatch.companion.ui.watch.WatchRoute
+import kotlinx.coroutines.launch
 
 enum class Destination(
     val route: String,
@@ -188,7 +192,19 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                 val vm: SettingsViewModel = viewModel {
                     SettingsViewModel(container.settingsRepository, container.apiChecker)
                 }
-                SettingsScreen(vm)
+                SettingsScreen(vm) {
+                    val scope = rememberCoroutineScope()
+                    val showOnPhone by container.notifyStore.showOnPhone.collectAsStateWithLifecycle(false)
+                    val ttl by container.notifyStore.ttlMinutes.collectAsStateWithLifecycle(
+                        NotifyStore.DEFAULT_TTL_MINUTES
+                    )
+                    NotificationSettingsSection(
+                        showOnPhone = showOnPhone,
+                        ttlMinutes = ttl,
+                        onShowOnPhoneChange = { scope.launch { container.notifyStore.setShowOnPhone(it) } },
+                        onTtlChange = { scope.launch { container.notifyStore.setTtlMinutes(it) } }
+                    )
+                }
             }
         }
     }

@@ -182,4 +182,21 @@
     <string name="bridge_notification_title">Venture Watch is connected</string>
     <string name="bridge_notification_text">Home Assistant: %1$s\nWatch: %2$s</string>
     <string name="bridge_stop">Stop</string>
+
+    <!-- Watch notifications (T12) -->
+    <string name="settings_section_notify">Watch notifications</string>
+    <string name="settings_notify_phone_label">Also show on this phone</string>
+    <string name="settings_notify_phone_detail">Home Assistant notifications for the watch also appear as phone notifications.</string>
+    <string name="settings_notify_ttl_label">If the watch is not connected, keep notifications for</string>
+    <string name="settings_notify_ttl_detail">They are sent when the watch connects again, oldest first, up to %1$d. Older ones are dropped.</string>
+    <string name="phone_channel_normal">Home Assistant notifications</string>
+    <string name="phone_channel_urgent">Urgent Home Assistant notifications</string>
+    <plurals name="minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <plurals name="hours">
+        <item quantity="one">%1$d hour</item>
+        <item quantity="other">%1$d hours</item>
+    </plurals>
 </resources>

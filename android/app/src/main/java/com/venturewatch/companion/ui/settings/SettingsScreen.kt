@@ -58,7 +58,7 @@ import com.venturewatch.ha.ApiCheck
 import com.venturewatch.ha.UrlProblem
 
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel) {
+fun SettingsScreen(viewModel: SettingsViewModel, extra: @Composable () -> Unit = {}) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     SettingsContent(
         state = state,
@@ -67,7 +67,8 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
         onToggleTokenVisible = viewModel::onToggleTokenVisible,
         onAllowInsecureHttpChange = viewModel::onAllowInsecureHttpChange,
         onSave = viewModel::save,
-        onTest = viewModel::testConnection
+        onTest = viewModel::testConnection,
+        extra = extra
     )
 }
 
@@ -79,7 +80,9 @@ fun SettingsContent(
     onToggleTokenVisible: () -> Unit,
     onAllowInsecureHttpChange: (Boolean) -> Unit,
     onSave: () -> Unit,
-    onTest: () -> Unit
+    onTest: () -> Unit,
+    /** More sections below the Home Assistant one (T12: watch notifications). */
+    extra: @Composable () -> Unit = {}
 ) {
     ScreenColumn(title = stringResource(R.string.nav_settings)) {
         if (!state.loaded) return@ScreenColumn
@@ -214,6 +217,7 @@ fun SettingsContent(
 
         StatusLine(state.status)
         BodyText(stringResource(R.string.settings_token_howto))
+        extra()
     }
 }
 

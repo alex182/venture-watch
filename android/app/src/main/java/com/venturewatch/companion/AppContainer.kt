@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.venturewatch.companion.bridge.BridgeSettings
 import com.venturewatch.companion.bridge.BridgeStatus
+import com.venturewatch.companion.bridge.LastNotification
 import com.venturewatch.companion.data.AndroidKeystoreKey
 import com.venturewatch.companion.data.EncryptedSecretStore
 import com.venturewatch.companion.data.FavoritesRepository
@@ -15,11 +16,16 @@ import com.venturewatch.companion.data.WatchSettingsRepository
 import com.venturewatch.companion.ha.HaConnectionManager
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.companion.ha.connectionWanted
+import com.venturewatch.companion.notify.NotificationForwarder
+import com.venturewatch.companion.notify.NotifyMapping
+import com.venturewatch.companion.notify.NotifyStore
+import com.venturewatch.companion.notify.PhoneNotifications
 import com.venturewatch.companion.ui.settings.ApiChecker
 import com.venturewatch.companion.watch.WatchManager
 import com.venturewatch.companion.watch.WatchSync
 import com.venturewatch.ha.HaRestClient
 import com.venturewatch.ha.HaWebSocketClient
+import com.venturewatch.transport.WatchLinkState
 import com.venturewatch.transport.ble.AndroidGattFactory
 import com.venturewatch.transport.ble.BleScanner
 import com.venturewatch.transport.ble.BleWatchTransport
@@ -29,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import okhttp3.OkHttpClient
 
 private val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -96,17 +103,35 @@ class AppContainer(context: Context) {
         defaultKind = watchSettings.default
     )
 
+    val notifyStore = NotifyStore(app.settingsStore)
+
+    val phoneNotifications = PhoneNotifications(app, notifyStore.showOnPhone)
+
+    /** HA `venture_watch_notify` events → queue → watch (T12). */
+    val notificationForwarder = NotificationForwarder(
+        appScope,
+        events = haClient.subscribeEvents(NotifyMapping.EVENT_TYPE),
+        send = { watchManager.send(it) },
+        linkUp = watchManager.state.map { it is WatchLinkState.Connected },
+        store = notifyStore,
+        onForwarded = { bridgeStatus.notificationForwarded(LastNotification(it.title, System.currentTimeMillis())) },
+        phone = phoneNotifications,
+        log = { android.util.Log.i("VentureNotify", it) }
+    )
+
     val watchSync = WatchSync(
         appScope,
         watchManager,
         favoritesRepository.favorites,
         lightsRepository.lights,
-        status = bridgeStatus
+        status = bridgeStatus,
+        onReady = { notificationForwarder.onWatchReady() }
     )
 
     fun start() {
         lightsRepository.start()
         haConnectionManager.start()
         watchSync.start()
+        notificationForwarder.start()
     }
 }

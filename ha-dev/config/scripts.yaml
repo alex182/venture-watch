@@ -32,3 +32,20 @@ notify_watch:
         message: "{{ message }}"
         priority: "{{ priority | default('normal') }}"
         tag: "{{ tag | default('') }}"
+
+clear_watch_notification:
+  alias: Clear watch notification
+  description: >-
+    Remove a notification from the Venture Watch (and the app's queue) by its tag.
+  mode: queued
+  fields:
+    tag:
+      description: The tag the notification was sent with
+      required: true
+      example: front_door
+      selector: {text: {}}
+  sequence:
+    - event: venture_watch_notify
+      event_data:
+        clear: true
+        tag: "{{ tag }}"

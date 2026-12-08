@@ -40,7 +40,9 @@ class WatchSync(
     private val lights: Flow<Map<String, EntityState>>,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val tzOffsetMin: (Long) -> Int = { TimeZone.getDefault().getOffset(it) / 60_000 },
-    private val status: BridgeStatus? = null
+    private val status: BridgeStatus? = null,
+    /** Called after each connect, once time, favorites and states are sent (§6 steps 5-7). */
+    private val onReady: suspend () -> Unit = {}
 ) {
     fun start() {
         scope.launch {
@@ -79,6 +81,7 @@ class WatchSync(
         }
         var sentEntities: List<EntityInfo>? = null
         val sentStates = mutableMapOf<String, StateUpdate>()
+        var readySignalled = false
         combine(favorites, lights) { f, l -> f to l }.collect { (favIds, all) ->
             val items = favIds.map { id -> entityInfo(id, all[id]) }
             if (items != sentEntities) {
@@ -92,6 +95,10 @@ class WatchSync(
                     watch.send(update)
                     sentStates[id] = update
                 }
+            }
+            if (!readySignalled) {
+                readySignalled = true
+                launch { onReady() } // §6 step 8: queued notifications (T12)
             }
         }
     }

@@ -2,6 +2,8 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    // QueuedNotify (T12) is stored as JSON.
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {

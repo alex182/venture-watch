@@ -1,0 +1,126 @@
+# Setting up Home Assistant for Venture Watch
+
+The Venture Watch app connects to your Home Assistant over its WebSocket API. You don't need an integration or add-on in Home Assistant. You need two things:
+
+1. a **long-lived access token**, so the app can sign in;
+2. a **script** that sends notifications to the watch, which your automations call.
+
+## 1. Create a long-lived access token
+
+1. In Home Assistant, select your **profile** (your name, bottom left).
+2. Open the **Security** tab.
+3. Under **Long-lived access tokens**, select **Create token**. Name it `Venture Watch`.
+4. Copy the token. Home Assistant shows it only once.
+5. In the app, open **Settings**. Enter your Home Assistant address, for example `https://homeassistant.local:8123`, paste the token, and select **Save**, then **Test connection**.
+
+The app keeps the token encrypted on the phone (Android Keystore). It never shows the token again or writes it to logs. To revoke it, delete it on the same Security tab.
+
+A token can do anything your user can do in Home Assistant. If you want to limit that, create a separate non-admin user for the watch and make the token as that user.
+
+## 2. Add the notify script
+
+Add this to `scripts.yaml`. In the UI, go to **Settings → Automations & scenes → Scripts → Add script**, then use **⋮ → Edit in YAML**.
+
+```yaml
+notify_watch:
+  alias: Notify watch
+  description: >-
+    Send a notification to the Venture Watch. Fires the event
+    venture_watch_notify, which the companion app listens for.
+  mode: queued
+  fields:
+    title:
+      description: Short title (the watch shows up to 32 characters)
+      required: true
+      example: Front door
+      selector: {text: {}}
+    message:
+      description: Body text (the watch shows up to 160 characters)
+      required: true
+      example: The front door was opened
+      selector: {text: {multiline: true}}
+    priority:
+      description: low, normal or high. The watch vibrates for normal and high.
+      default: normal
+      selector:
+        select:
+          options: [low, normal, high]
+    tag:
+      description: Optional. A new notification with the same tag replaces the old one.
+      example: front_door
+      selector: {text: {}}
+  sequence:
+    - event: venture_watch_notify
+      event_data:
+        title: "{{ title }}"
+        message: "{{ message }}"
+        priority: "{{ priority | default('normal') }}"
+        tag: "{{ tag | default('') }}"
+```
+
+To remove a notification from the watch again, also add this script:
+
+```yaml
+clear_watch_notification:
+  alias: Clear watch notification
+  mode: queued
+  fields:
+    tag:
+      description: The tag the notification was sent with
+      required: true
+      selector: {text: {}}
+  sequence:
+    - event: venture_watch_notify
+      event_data:
+        clear: true
+        tag: "{{ tag }}"
+```
+
+## 3. Example automation: front door opened
+
+```yaml
+- alias: Front door opened → watch
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.front_door
+      to: "on"
+  actions:
+    - action: script.notify_watch
+      data:
+        title: Front door
+        message: "Front door opened at {{ now().strftime('%H:%M') }}"
+        priority: high
+        tag: front_door
+
+- alias: Front door closed → clear the watch notification
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.front_door
+      to: "off"
+  actions:
+    - action: script.clear_watch_notification
+      data:
+        tag: front_door
+```
+
+Replace `binary_sensor.front_door` with your own sensor. You can test the script under **Developer tools → Actions**: choose `script.notify_watch`, fill in a title and a message, and select **Perform action**.
+
+## The event
+
+Both scripts fire the event `venture_watch_notify`. The app subscribes to it while it's connected. You can also fire the event yourself, for example from another automation or from Node-RED.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `title` | text | Shown in large type. Shortened to 32 characters, ending in "…". If it's empty, "Home Assistant" is used. |
+| `message` | text | The body. Shortened to 160 characters. (`body` is accepted too.) |
+| `priority` | `low`, `normal` or `high` | `low` is silent. `normal` vibrates once. `high` vibrates longer, or repeats. The default is `normal`. |
+| `tag` | text, optional | A new notification with the same tag replaces the old one, on the watch and in the app's queue. Empty means no tag. |
+| `clear` | `true`, optional | With `tag`: removes notifications with that tag instead of showing one. |
+
+The watch shows the time Home Assistant fired the event, not the time the notification arrived. That matters for notifications that had to wait.
+
+## When the watch is out of range
+
+If the watch isn't connected, the app keeps notifications and sends them, oldest first, as soon as the watch reconnects. It keeps up to 20, for 30 minutes by default. You can change the time in the app under **Settings → Watch notifications**. Older ones are dropped. The queue survives an app restart.
+
+The app has to be running to receive events. Turn on **Keep the watch connected** on the app's Home tab, so it stays connected in the background. **Settings → Watch notifications → Also show on this phone** also shows each notification as a normal phone notification.
