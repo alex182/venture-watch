@@ -1,0 +1,65 @@
+# Run from the repo root:  docker compose -f docker/docker-compose.yml ...
+# or from docker/:          docker compose ...
+# Host-specific ids live in docker/.env (created by scripts/host-check.sh).
+name: venture-watch
+
+x-dev-common: &dev-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      USER_UID: ${HOST_UID:-1000}
+      USER_GID: ${HOST_GID:-1000}
+  image: venture-watch-dev:latest
+  volumes:
+    - ..:/workspace
+    - gradle-cache:/home/dev/.gradle
+    - platformio-cache:/home/dev/.platformio
+
+services:
+  dev:
+    <<: *dev-common
+    hostname: dev
+    volumes:
+      - ..:/workspace
+      - gradle-cache:/home/dev/.gradle
+      - platformio-cache:/home/dev/.platformio
+      - android-avd:/home/dev/.android
+    devices:
+      - /dev/kvm:/dev/kvm
+    group_add:
+      - "${KVM_GID:?run scripts/host-check.sh first}"
+    shm_size: "2gb"
+    environment:
+      HA_URL: http://homeassistant:8123
+    depends_on:
+      - homeassistant
+
+  # Short-lived container for the watch (T15). Created fresh on every run, so it
+  # picks up the USB device even after the watch is replugged.
+  #   docker compose --profile watch run --rm fw esptool --port /dev/watch chip-id
+  fw:
+    <<: *dev-common
+    profiles: ["watch"]
+    devices:
+      - "${WATCH_SERIAL:-/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B32044323-if00}:/dev/watch"
+    group_add:
+      - "${DIALOUT_GID:-20}"
+    command: ["bash"]
+
+  # Configured in T2. Until then HA starts with a fresh default config.
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    hostname: homeassistant
+    volumes:
+      - ../ha-dev/config:/config
+    environment:
+      TZ: ${TZ:-UTC}
+    ports:
+      - "8123:8123"
+    restart: unless-stopped
+
+volumes:
+  gradle-cache:
+  platformio-cache:
+  android-avd:

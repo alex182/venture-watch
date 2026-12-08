@@ -1,0 +1,27 @@
+# Host-specific / secret
+docker/.env
+ha-dev/.token
+watch-fw/backup/
+
+# HA runtime state
+ha-dev/config/.storage/
+ha-dev/config/*.db*
+ha-dev/config/*.log*
+ha-dev/config/.HA_VERSION
+ha-dev/config/.ha_run.lock
+ha-dev/config/blueprints/
+ha-dev/config/.cloud/
+ha-dev/config/deps/
+ha-dev/config/tts/
+
+# Build output
+.gradle/
+build/
+local.properties
+*.apk
+.pio/
+
+# Editors
+.idea/
+.vscode/
+ha-dev/config/secrets.yaml
