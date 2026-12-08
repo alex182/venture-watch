@@ -32,6 +32,8 @@ The UI is dark-only and built for low vision. The rules are in the tickets' sect
 
 **Lights** lists every `light.*` entity in Home Assistant. Each light has an on/off switch, and dimmable lights also get a brightness slider (10–100% in 10% steps) with − and + buttons. A **Show on watch** checkbox picks up to 8 favorites for the watch. You reorder them with Move up/Move down, which are also TalkBack actions, or by dragging. Drag is hidden at large text sizes. The screen only shows state that Home Assistant reports, with no optimistic updates. Favorites are stored in DataStore, and Home Assistant brightness (0–255) is converted to percent in `core-ha`'s `Brightness`.
 
+The phone↔watch BLE protocol is specified in [docs/protocol.md](docs/protocol.md) and implemented in `android/core-protocol`. That module is pure Kotlin/JVM; its unit tests check the spec's worked example byte for byte.
+
 Versions: AGP 9.5.3 (built-in Kotlin, so no `kotlin-android` plugin), Kotlin 2.5.0, Compose BOM 2026.12.00, compileSdk 37.2 (Compose 1.13 needs 37.1 or later), minSdk 26.
 
 ## Emulator

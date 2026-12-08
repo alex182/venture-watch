@@ -1,0 +1,117 @@
+package com.venturewatch.protocol
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/**
+ * Every message of protocol v1 (docs/protocol.md §4). On the wire each is one JSON
+ * object whose `t` field names the type. [id] is a uint16 that wraps around; `ack`
+ * refers to it.
+ */
+@Serializable
+sealed class WatchMessage {
+    abstract val id: Int
+
+    /** True for messages the receiver must answer with an [Ack]. */
+    val needsAck: Boolean get() = this !is Ack && this !is Ping && this !is Pong
+}
+
+@Serializable
+@SerialName("hello")
+data class Hello(override val id: Int, val v: Int, val name: String, val caps: List<String> = emptyList()) :
+    WatchMessage()
+
+@Serializable
+@SerialName("notify")
+data class Notify(
+    override val id: Int,
+    val title: String,
+    val body: String,
+    val prio: Int = PRIO_NORMAL,
+    val tag: String? = null,
+    /** Unix time in seconds when Home Assistant sent it. */
+    val ts: Long
+) : WatchMessage() {
+    companion object {
+        const val PRIO_SILENT = 0
+        const val PRIO_NORMAL = 1
+        const val PRIO_URGENT = 2
+    }
+}
+
+@Serializable
+@SerialName("notify_clear")
+data class NotifyClear(override val id: Int, val tag: String) : WatchMessage()
+
+@Serializable
+data class EntityInfo(val eid: String, val name: String, val kind: String = KIND_LIGHT, val dim: Boolean) {
+    companion object {
+        const val KIND_LIGHT = "light"
+    }
+}
+
+@Serializable
+@SerialName("entities")
+data class Entities(override val id: Int, val items: List<EntityInfo>) : WatchMessage()
+
+@Serializable
+@SerialName("state")
+data class StateUpdate(override val id: Int, val eid: String, val on: Boolean, val bri: Int? = null) : WatchMessage()
+
+@Serializable
+enum class CommandOp {
+    @SerialName("toggle")
+    Toggle,
+
+    @SerialName("set")
+    Set
+}
+
+@Serializable
+@SerialName("cmd")
+data class Command(
+    override val id: Int,
+    val eid: String,
+    val op: CommandOp,
+    val on: Boolean? = null,
+    val bri: Int? = null
+) : WatchMessage()
+
+@Serializable
+@SerialName("ack")
+data class Ack(override val id: Int, val ack: Int, val ok: Boolean, val err: String? = null) : WatchMessage() {
+    companion object {
+        const val ERR_BAD_JSON = "bad_json"
+        const val ERR_UNKNOWN_TYPE = "unknown_type"
+        const val ERR_BAD_FIELD = "bad_field"
+        const val ERR_UNKNOWN_ENTITY = "unknown_entity"
+        const val ERR_BUSY = "busy"
+        const val ERR_FAILED = "failed"
+        const val ERR_OFFLINE = "offline"
+    }
+}
+
+@Serializable
+@SerialName("time")
+data class Time(
+    override val id: Int,
+    /** Unix time in seconds (UTC). */
+    val epoch: Long,
+    @SerialName("tz_offset_min") val tzOffsetMin: Int
+) : WatchMessage()
+
+@Serializable
+@SerialName("ping")
+data class Ping(override val id: Int) : WatchMessage()
+
+/** Answers a [Ping]; [id] is the ping's id. */
+@Serializable
+@SerialName("pong")
+data class Pong(override val id: Int) : WatchMessage()
+
+/** Hands out message ids 0..65535, wrapping around. */
+class MessageIds(start: Int = 0) {
+    private val next = java.util.concurrent.atomic.AtomicInteger(start and 0xFFFF)
+
+    fun next(): Int = next.getAndUpdate { (it + 1) and 0xFFFF }
+}
