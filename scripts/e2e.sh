@@ -77,7 +77,7 @@ done
 
 # 3. Configure: HA URL + token file, virtual watch, favorites
 "$S/app-configure.sh" >/dev/null 2>&1 || fail "app configured with the HA URL and token"
-r=$(e2e setup --es transport virtual --es favorites "$FAVORITES")
+r=$(e2e setup --es transport virtual --es favorites "$FAVORITES" --es weather "${E2E_WEATHER:-weather.dev_weather}")
 [[ $r == *"transport=Virtual"* && $r == *"$LIGHT"* ]] || fail "virtual watch and favorites selected ($r)"
 pass "app configured: dev HA, virtual watch, favorites $FAVORITES"
 
@@ -136,6 +136,14 @@ if [[ ,$FAVORITES, == *",$LOCK,"* ]]; then
   is_locked() { [ "$(state_of $LOCK)" = locked ]; }
   wait_until 10 is_locked || fail "$LOCK locked again with one press"
   pass "lock: first press only asks, second press unlocks, one press locks again"
+fi
+
+# 9. Weather: the chosen HA weather entity and its daily forecast reach the watch
+WEATHER="${E2E_WEATHER:-weather.dev_weather}"
+if [ "$WEATHER" != none ]; then
+  has_weather() { r=$(e2e dump); [[ $r == *"weather=21C|Partly cloudy|Today:Rain:24/15,"* ]]; }
+  wait_until 20 has_weather || fail "weather from $WEATHER on the virtual watch ($r)"
+  pass "weather: $WEATHER now and the forecast reach the watch"
 fi
 
 trap - ERR

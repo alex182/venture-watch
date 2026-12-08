@@ -16,6 +16,7 @@ import com.venturewatch.protocol.EntityInfo
 import com.venturewatch.protocol.Notify
 import com.venturewatch.protocol.StateUpdate
 import com.venturewatch.protocol.Time
+import com.venturewatch.protocol.Weather
 import com.venturewatch.transport.SendResult
 import com.venturewatch.transport.WatchLinkState
 import java.util.TimeZone
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -49,6 +51,8 @@ class WatchSync(
     lightControl: LightControl? = null,
     haConnected: () -> Boolean = { false },
     allowUnlock: suspend () -> Boolean = { true },
+    /** Weather for the clock screen; sent only to watches with the `weather` cap. */
+    private val weather: Flow<Weather?> = flowOf(null),
     private val log: (LogCategory, String) -> Unit = { _, text -> Log.i(TAG, text) }
 ) {
     private val commands = WatchCommandHandler(
@@ -96,6 +100,17 @@ class WatchSync(
             while (true) {
                 delay(TIME_RESEND_MS)
                 sendTime()
+            }
+        }
+        val caps = (watch.state.value as? WatchLinkState.Connected)?.info?.caps.orEmpty()
+        if (Weather.CAP in caps) {
+            launch {
+                var sentAny = false
+                weather.distinctUntilChanged().collect { w ->
+                    if (w == null && !sentAny) return@collect // nothing to clear
+                    watch.send(w ?: Weather(0, cond = ""))
+                    sentAny = w != null
+                }
             }
         }
         var sentEntities: List<EntityInfo>? = null

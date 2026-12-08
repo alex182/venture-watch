@@ -80,11 +80,14 @@ import com.venturewatch.companion.ui.settings.LockSettingsSection
 import com.venturewatch.companion.ui.settings.NotificationSettingsSection
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
+import com.venturewatch.companion.ui.settings.WeatherChoice
+import com.venturewatch.companion.ui.settings.WeatherSettingsSection
 import com.venturewatch.companion.ui.theme.MinTouchTarget
 import com.venturewatch.companion.ui.theme.VentureColors
 import com.venturewatch.companion.ui.watch.VirtualWatchActions
 import com.venturewatch.companion.ui.watch.VirtualWatchContent
 import com.venturewatch.companion.ui.watch.WatchRoute
+import com.venturewatch.ha.HaConnectionState
 import kotlinx.coroutines.launch
 
 enum class Destination(
@@ -211,6 +214,17 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                     LockSettingsSection(
                         allowWatchUnlock = allowUnlock,
                         onAllowWatchUnlockChange = { scope.launch { container.lockSettings.setAllowWatchUnlock(it) } }
+                    )
+                    val weatherEntity by container.weatherSettings.entityId.collectAsStateWithLifecycle(null)
+                    val weatherStates by container.weatherRepository.choices.collectAsStateWithLifecycle()
+                    val weatherReport by container.weatherRepository.report.collectAsStateWithLifecycle()
+                    val haState by container.haClient.state.collectAsStateWithLifecycle()
+                    WeatherSettingsSection(
+                        choices = weatherStates.map { WeatherChoice(it.entityId, it.displayName) },
+                        selected = weatherEntity,
+                        report = weatherReport,
+                        haConnected = haState == HaConnectionState.Connected,
+                        onSelect = { scope.launch { container.weatherSettings.setEntityId(it) } }
                     )
                 }
             }

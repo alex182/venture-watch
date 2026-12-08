@@ -52,6 +52,33 @@ class CodecTest {
     }
 
     @Test
+    fun weatherWireFormatAndLimits() {
+        val msg = Weather(
+            20,
+            "Partly cloudy",
+            temp = 21,
+            unit = Weather.UNIT_C,
+            days = listOf(WeatherDay("Today", "Rain", hi = 24, lo = 15), WeatherDay("Tue", "Sunny", hi = 20, lo = 12))
+        )
+        assertEquals(
+            """{"t":"weather","id":20,"cond":"Partly cloudy","temp":21,"unit":"C",""" +
+                """"days":[{"d":"Today","cond":"Rain","hi":24,"lo":15},""" +
+                """{"d":"Tue","cond":"Sunny","hi":20,"lo":12}]}""",
+            MessageCodec.encode(msg).decodeToString()
+        )
+        assertEquals(DecodeResult.Ok(msg), MessageCodec.decode(MessageCodec.encode(msg)))
+        // Clearing: an empty cond and nothing else.
+        assertEquals(
+            """{"t":"weather","id":21,"cond":"","unit":"C","days":[]}""",
+            MessageCodec.encode(Weather(21, "")).decodeToString()
+        )
+        val long = Weather(22, "Lightning and heavy rain", days = List(5) { WeatherDay("Day$it", "x") })
+        val n = Limits.normalize(long) as Weather
+        assertEquals(Limits.WEATHER_DAYS_MAX, n.days.size)
+        assertTrue(n.cond.codePointCount(0, n.cond.length) <= Limits.WEATHER_COND_MAX)
+    }
+
+    @Test
     fun lockWireFormat() {
         assertEquals(
             """{"t":"state","id":15,"eid":"lock.front_door","on":true,"st":"locked"}""",

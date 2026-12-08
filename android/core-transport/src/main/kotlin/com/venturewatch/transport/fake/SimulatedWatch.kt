@@ -12,6 +12,7 @@ import com.venturewatch.protocol.ProtocolVersion
 import com.venturewatch.protocol.StateUpdate
 import com.venturewatch.protocol.Time
 import com.venturewatch.protocol.WatchMessage
+import com.venturewatch.protocol.Weather
 import com.venturewatch.transport.FrameLink
 import com.venturewatch.transport.MessageChannel
 import com.venturewatch.transport.SendResult
@@ -42,6 +43,8 @@ data class VirtualWatchState(
     val lastCommand: String? = null,
     /** A locked lock whose button was pressed once: a second press before [confirmUntilMs] unlocks it. */
     val confirmUnlock: String? = null,
+    /** The last weather from the phone; null when none or cleared. */
+    val weather: Weather? = null,
     val confirmUntilMs: Long = 0
 ) {
     /** Local time on the watch now, in epoch seconds, or null before the first `time`. */
@@ -98,7 +101,7 @@ class SimulatedWatch(
                             0,
                             v = ProtocolVersion.CURRENT,
                             name = name,
-                            caps = listOf("notify", "lights", "switches", "locks", "vibrate")
+                            caps = listOf("notify", "lights", "switches", "locks", "vibrate", Weather.CAP)
                         )
                     )
                 }
@@ -113,6 +116,11 @@ class SimulatedWatch(
                         lastVibrationPrio = if (msg.prio >= Notify.PRIO_NORMAL) msg.prio else s.lastVibrationPrio
                     )
                 }
+                ch.respond(msg, ok = true)
+            }
+
+            is Weather -> {
+                _state.update { it.copy(weather = msg.takeIf { w -> w.cond.isNotEmpty() }) }
                 ch.respond(msg, ok = true)
             }
 

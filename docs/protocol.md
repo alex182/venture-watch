@@ -103,7 +103,7 @@ Unknown keys MUST be ignored (so later versions can add optional fields). Option
 {"t":"hello","id":0,"v":1,"name":"Venture Watch","caps":["notify","lights","vibrate"]}
 ```
 
-`v` is the protocol version. `caps` lists the features the sender supports. Known values are `notify`, `lights`, and `vibrate` (watch only). The watch answers the phone's hello with an `ack` and then its own `hello`. If the two `v` values differ, the phone sends nothing more, tells the user that the watch firmware needs an update, and disconnects.
+`v` is the protocol version. `caps` lists the features the sender supports. Known values are `notify`, `lights`, `switches`, `locks`, `weather` and `vibrate` (watch only). The watch answers the phone's hello with an `ack` and then its own `hello`. If the two `v` values differ, the phone sends nothing more, tells the user that the watch firmware needs an update, and disconnects.
 
 ### `notify`
 
@@ -184,6 +184,14 @@ The current state reported by Home Assistant. `bri` is brightness in percent and
 ```
 
 `epoch` is Unix time in seconds (UTC). `tz_offset_min` is local time minus UTC in minutes (US Central standard time = −360). The watch sets its RTC from `epoch` and shows `epoch + tz_offset_min × 60`. The phone sends `time` on every connect, when the phone's time zone changes, and at least every 6 hours.
+
+### `weather` (phone → watch)
+
+```json
+{"t":"weather","id":20,"cond":"Partly cloudy","temp":21,"unit":"C","days":[{"d":"Today","cond":"Rain","hi":24,"lo":15},{"d":"Wed","cond":"Sunny","hi":20,"lo":12}]}
+```
+
+This message is for the watch's clock screen. The phone sends it only to a watch whose `hello` caps include `weather`, so older watches never see it. It is sent after each connect and whenever the weather changes. `cond` is short ASCII words, at most 14 characters ("Partly cloudy", "Storms, rain"). `temp`, `hi` and `lo` are whole degrees in `unit` (`C` or `F`). Each may be missing. `days` holds at most 3 forecast days, starting with "Today", the rest named by weekday ("Wed"). An empty `cond` clears the weather because the user picked none. The source is the Home Assistant `weather.*` entity chosen in the app: current conditions from its state and attributes, and the forecast from `weather.get_forecasts` (daily).
 
 ### `ping` / `pong`
 

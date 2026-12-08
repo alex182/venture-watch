@@ -6,6 +6,8 @@ object Limits {
     const val BODY_MAX = 160
     const val NAME_MAX = 16
     const val MAX_ENTITIES = 8
+    const val WEATHER_COND_MAX = 14
+    const val WEATHER_DAYS_MAX = 3
 
     /** Largest reassembled message, in UTF-8 bytes, that either side has to accept. */
     const val MESSAGE_MAX_BYTES = 4096
@@ -23,6 +25,13 @@ object Limits {
 
     /** Applies every limit the encoder enforces; other fields are clamped to their range. */
     fun normalize(msg: WatchMessage): WatchMessage = when (msg) {
+        is Weather -> msg.copy(
+            cond = truncate(msg.cond, WEATHER_COND_MAX),
+            days = msg.days.take(WEATHER_DAYS_MAX).map {
+                it.copy(d = truncate(it.d, 5), cond = truncate(it.cond, WEATHER_COND_MAX))
+            }
+        )
+
         is Notify -> msg.copy(
             title = truncate(msg.title, TITLE_MAX),
             body = truncate(msg.body, BODY_MAX),

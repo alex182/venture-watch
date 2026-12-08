@@ -127,6 +127,31 @@ data class Time(
     @SerialName("tz_offset_min") val tzOffsetMin: Int
 ) : WatchMessage()
 
+/**
+ * Weather for the watch's clock screen (docs/protocol.md "weather"). Sent only to watches whose
+ * hello lists the `weather` cap. [cond] is short words ("Partly cloudy"); an empty [cond] clears
+ * the weather (the user picked none). [temp], `hi` and `lo` are whole degrees in [unit] (C or F).
+ */
+@Serializable
+@SerialName("weather")
+data class Weather(
+    override val id: Int,
+    val cond: String,
+    val temp: Int? = null,
+    val unit: String = UNIT_C,
+    val days: List<WeatherDay> = emptyList()
+) : WatchMessage() {
+    companion object {
+        const val UNIT_C = "C"
+        const val UNIT_F = "F"
+        const val CAP = "weather"
+    }
+}
+
+/** One forecast day: [d] is "Today" or a weekday ("Tue"). */
+@Serializable
+data class WeatherDay(val d: String, val cond: String, val hi: Int? = null, val lo: Int? = null)
+
 @Serializable
 @SerialName("ping")
 data class Ping(override val id: Int) : WatchMessage()
@@ -153,6 +178,7 @@ fun WatchMessage.withId(id: Int): WatchMessage = when (this) {
     is Command -> copy(id = id)
     is Ack -> copy(id = id)
     is Time -> copy(id = id)
+    is Weather -> copy(id = id)
     is Ping -> copy(id = id)
     is Pong -> copy(id = id)
 }

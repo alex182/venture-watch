@@ -132,3 +132,9 @@ In the app's **Lights** tab you can put lights (`light.*`), switches (`switch.*`
 Unlocking from the watch takes two presses: the first shows "Press again", and a second within 5 seconds unlocks. Locking takes one press. To allow only locking from the watch, turn off **Settings → Locks → Allow unlocking from the watch**. Locks that need a code in Home Assistant aren't supported yet: the watch shows "Not sent".
 
 The dev Home Assistant has a fake **Front Door** lock and a fake **Coffee Maker** switch for testing (`ha-dev/config/template.yaml`).
+
+## Weather on the watch
+
+The watch's clock screen can show the current weather and a short forecast (today and the next day, with highs and lows). In the app, go to **Settings → Weather on the watch** and pick a Home Assistant `weather.*` entity, or **None**. The app lists every weather entity Home Assistant has. If there are none, add a weather integration first, such as Met.no. The forecast comes from the `weather.get_forecasts` service (daily), which every current weather integration supports. The app fetches it when it connects and then every 30 minutes. Current conditions update as soon as the entity changes. Below the list, the app shows exactly what it sent to the watch.
+
+The dev Home Assistant has a template weather entity, `weather.dev_weather` (Partly cloudy, 21 °C, with 3 fixed forecast days), for testing.

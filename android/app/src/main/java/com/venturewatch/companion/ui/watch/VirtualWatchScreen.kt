@@ -195,6 +195,19 @@ private fun WatchFace(state: VirtualWatchState, lightId: String?, selectedLight:
                 style = MaterialTheme.typography.bodyLarge,
                 color = FaceGrey
             )
+            state.weather?.let { w ->
+                val now = listOfNotNull(w.temp?.let { "$it°${w.unit}" }, w.cond).joinToString(" ")
+                Text(
+                    now,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = FaceWhite,
+                    fontWeight = FontWeight.Bold
+                )
+                w.days.take(2).forEach { d ->
+                    val temps = if (d.hi != null && d.lo != null) " ${d.hi}°/${d.lo}°" else d.hi?.let { " $it°" } ?: ""
+                    Text("${d.d} ${d.cond}$temps", style = MaterialTheme.typography.bodyLarge, color = FaceWhite)
+                }
+            }
             val note = state.notifications.firstOrNull()
             if (note != null) {
                 Notification(note, state)

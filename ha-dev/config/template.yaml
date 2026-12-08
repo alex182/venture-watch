@@ -81,3 +81,18 @@
       turn_off:
         - action: input_boolean.turn_off
           target: {entity_id: input_boolean.coffee_maker_power}
+# Fake weather for the watch's clock screen: today and the next days.
+- weather:
+    - name: Dev Weather
+      unique_id: venture_dev_weather
+      condition_template: "partlycloudy"
+      temperature_template: "{{ 21.4 }}"
+      temperature_unit: "°C"
+      humidity_template: "{{ 60 }}"
+      forecast_daily_template: >-
+        {% set d = now().date() %}
+        {{ [
+          {'datetime': (d | string), 'condition': 'rainy', 'temperature': 24, 'templow': 15},
+          {'datetime': ((d + timedelta(days=1)) | string), 'condition': 'sunny', 'temperature': 20, 'templow': 12},
+          {'datetime': ((d + timedelta(days=2)) | string), 'condition': 'snowy', 'temperature': 2, 'templow': -3}
+        ] }}

@@ -73,6 +73,6 @@ object MessageCodec {
     }
 
     private val KNOWN_TYPES = setOf(
-        "hello", "notify", "notify_clear", "entities", "state", "cmd", "ack", "time", "ping", "pong"
+        "hello", "notify", "notify_clear", "entities", "state", "cmd", "ack", "time", "weather", "ping", "pong"
     )
 }

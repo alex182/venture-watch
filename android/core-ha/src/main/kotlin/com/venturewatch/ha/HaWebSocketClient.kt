@@ -139,6 +139,31 @@ class HaWebSocketClient(
     }
 
     /**
+     * Calls a service that returns data (`return_response`), e.g. `weather.get_forecasts`.
+     * Returns the `response` object: for get_forecasts, entity id -> `{"forecast": [...]}`.
+     */
+    suspend fun callServiceForResponse(
+        domain: String,
+        service: String,
+        data: JsonObject,
+        target: ServiceTarget
+    ): JsonObject? {
+        val result = command(
+            "call_service",
+            buildJsonObject {
+                put("domain", domain)
+                put("service", service)
+                put("service_data", data)
+                putJsonObject("target") {
+                    putJsonArray("entity_id") { target.entityIds.forEach { add(JsonPrimitive(it)) } }
+                }
+                put("return_response", true)
+            }
+        )
+        return (result as? JsonObject)?.get("response") as? JsonObject
+    }
+
+    /**
      * Events of [eventType] for as long as the flow is collected, across reconnects.
      * Unsubscribes from HA when collection stops.
      */

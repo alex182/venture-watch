@@ -186,6 +186,20 @@ struct Notif {
 Notif notifs[kMaxNotifs];  // [0] is the newest
 size_t notifCount = 0;
 
+// Weather for the clock screen (docs/protocol.md "weather"); cleared by an empty cond.
+constexpr int kNoTemp = -999;
+constexpr size_t kMaxWeatherDays = 3;
+struct WeatherDay {
+  char d[8];
+  char cond[16];
+  int hi, lo;
+};
+bool weatherKnown = false;
+char weatherCond[16] = "";
+int weatherTemp = kNoTemp;
+WeatherDay weatherDays[kMaxWeatherDays];
+size_t weatherDayCount = 0;
+
 bool timeKnown = false;
 int64_t epochAtSet = 0;
 int32_t tzOffsetMin = 0;
@@ -331,6 +345,7 @@ void sendHello() {
   caps.add("switches");
   caps.add("locks");
   caps.add("vibrate");
+  caps.add("weather");
   sendTracked(doc, false);
 }
 
@@ -498,6 +513,30 @@ const char* apply(const char* t, JsonDocument& doc) {
     strlcpy(e->st, doc["st"] | "", sizeof(e->st));
     if (e == &entities[sel] && cmdUi == CmdUi::Sending) cmdUi = CmdUi::None;
     if (confirmIdx >= 0 && e == &entities[confirmIdx] && !e->on) confirmIdx = -1;  // no longer locked
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "weather") == 0) {
+    if (!doc["cond"].is<const char*>()) return kErrBadField;
+    if (!doc["temp"].isNull() && !doc["temp"].is<int>()) return kErrBadField;
+    JsonArray days = doc["days"];
+    for (JsonObject day : days) {
+      if (!day["d"].is<const char*>() || !day["cond"].is<const char*>()) return kErrBadField;
+    }
+    toAscii(doc["cond"], weatherCond, sizeof(weatherCond));
+    weatherKnown = weatherCond[0] != '\0';
+    weatherTemp = doc["temp"] | kNoTemp;
+    weatherDayCount = 0;
+    for (JsonObject day : days) {
+      if (weatherDayCount == kMaxWeatherDays) break;
+      WeatherDay& w = weatherDays[weatherDayCount++];
+      toAscii(day["d"], w.d, sizeof(w.d));
+      toAscii(day["cond"], w.cond, sizeof(w.cond));
+      w.hi = day["hi"] | kNoTemp;
+      w.lo = day["lo"] | kNoTemp;
+    }
+    Serial.printf("EV weather: %s %d, %u days\n", weatherKnown ? weatherCond : "(cleared)", weatherTemp,
+                  static_cast<unsigned>(weatherDayCount));
     dirty = true;
     return nullptr;
   }
@@ -767,8 +806,20 @@ void renderVenture() {
   dirty = false;
 }
 
-// The default screen: the time as large as fits, the date, the phone link, and
-// the newest notification's title if it is unseen. White and yellow on black.
+// Draws "21" plus a small degree ring; returns the x after it.
+int drawTemp(int temp, int x, int y) {
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d", temp);
+  screen.drawString(buf, x, y);
+  const int right = x + screen.textWidth(buf);
+  screen.drawCircle(right + 5, y + 4, 4, kWhite);
+  screen.drawCircle(right + 5, y + 4, 3, kWhite);
+  return right + 12;
+}
+
+// The default screen: the time as large as fits, the date, then the weather (now
+// and 2 days) when the phone sends it, and the newest notification's title if it
+// is unseen. White and yellow on black, at most 4 items.
 void renderClock() {
   screen.fillSprite(kBlack);
   char buf[48];
@@ -779,6 +830,7 @@ void renderClock() {
   } else {
     strlcpy(buf, "--:--", sizeof(buf));
   }
+  const bool weather = weatherKnown;
 
   // The bold sans at double size (about 68 px tall, thick strokes). The thin
   // 7-segment font is only a fallback if it ever doesn't fit.
@@ -790,7 +842,7 @@ void renderClock() {
     screen.setTextSize(1);
     screen.setTextFont(7);
   }
-  screen.drawString(buf, 120, 58);
+  screen.drawString(buf, 120, weather ? 44 : 58);
   screen.setTextSize(1);
 
   screen.setTextDatum(TC_DATUM);
@@ -803,19 +855,61 @@ void renderClock() {
     struct tm tm;
     gmtime_r(&t, &tm);
     snprintf(buf, sizeof(buf), "%s %d %s", kDays[tm.tm_wday], tm.tm_mday, kMonths[tm.tm_mon]);
-    screen.drawString(buf, 120, 112);
+    screen.drawString(buf, 120, weather ? 84 : 112);
+  }
+  screen.setTextDatum(TL_DATUM);
+
+  int bottomY = 196;
+  if (weather) {
+    // Now: "21°" large, the condition beside it.
+    screen.drawFastHLine(0, 120, 240, kGrey);
+    screen.setTextColor(kWhite, kBlack);
+    int x = 4;
+    if (weatherTemp != kNoTemp) {
+      screen.setFreeFont(&FreeSansBold18pt7b);
+      x = drawTemp(weatherTemp, 4, 126) + 6;
+    }
+    screen.setFreeFont(&FreeSansBold12pt7b);
+    screen.setTextColor(kYellow, kBlack);
+    drawWrapped(weatherCond, x, 132, 236 - x, 26, 1);
+    // Forecast: "Today Rain" on the left, "24/15" on the right, 2 days.
+    screen.setTextColor(kWhite, kBlack);
+    for (size_t i = 0; i < weatherDayCount && i < 2; i++) {
+      const WeatherDay& w = weatherDays[i];
+      const int y = 164 + static_cast<int>(i) * 26;
+      int rightW = 0;
+      if (w.hi != kNoTemp) {
+        if (w.lo != kNoTemp) {
+          snprintf(buf, sizeof(buf), "%d/%d", w.hi, w.lo);
+        } else {
+          snprintf(buf, sizeof(buf), "%d", w.hi);
+        }
+        screen.setTextDatum(TR_DATUM);
+        screen.drawString(buf, 236, y);
+        screen.setTextDatum(TL_DATUM);
+        rightW = screen.textWidth(buf) + 8;
+      }
+      char line[32];
+      snprintf(line, sizeof(line), "%s %s", w.d, w.cond);
+      drawWrapped(line, 4, y, 232 - rightW, 26, 1);
+    }
+    bottomY = 216;
   }
 
-  screen.setTextDatum(TL_DATUM);
   screen.setFreeFont(&FreeSansBold12pt7b);
   if (unseenNotification && notifCount > 0) {
     char line[160];
     snprintf(line, sizeof(line), "New: %s", notifs[0].title);
     screen.setTextColor(kYellow, kBlack);
-    drawWrapped(line, 4, 166, 232, 30, 2);
-  } else {
+    if (weather) {
+      screen.fillRect(0, bottomY - 2, 240, 240 - bottomY + 2, kBlack);  // over the 2nd forecast day if needed
+      drawWrapped(line, 4, bottomY - 2, 232, 26, 1);
+    } else {
+      drawWrapped(line, 4, 166, 232, 30, 2);
+    }
+  } else if (!weather) {
     screen.setTextColor(kWhite, kBlack);
-    screen.drawString("Tap for more", 4, 196);  // or a double press, or a swipe
+    screen.drawString("Tap for more", 4, bottomY);  // or a double press, or a swipe
   }
   screen.pushSprite(0, 0);
   dirty = false;
@@ -911,6 +1005,8 @@ void loadDemo(const char* args) {
   feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"light.porch\",\"on\":true}");
   feed("{\"t\":\"notify\",\"id\":%u,\"title\":\"Washer\",\"body\":\"Cycle finished\",\"prio\":0,\"tag\":\"washer\"}");
   feed("{\"t\":\"notify\",\"id\":%u,\"title\":\"Front door opened\",\"body\":\"Someone opened the front door\",\"prio\":0,\"tag\":\"door\"}");
+  feed("{\"t\":\"weather\",\"id\":%u,\"cond\":\"Partly cloudy\",\"temp\":21,\"unit\":\"C\",\"days\":["
+       "{\"d\":\"Today\",\"cond\":\"Rain\",\"hi\":24,\"lo\":15},{\"d\":\"Wed\",\"cond\":\"Storms, rain\",\"hi\":20,\"lo\":-3}]}");
   Serial.println("EV demo loaded");
 }
 

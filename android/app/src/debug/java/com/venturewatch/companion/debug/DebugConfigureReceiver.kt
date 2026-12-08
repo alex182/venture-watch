@@ -61,7 +61,8 @@ class DebugConfigureReceiver : BroadcastReceiver() {
 
     /**
      * Steps for scripts/e2e.sh (T16). `--es op` is one of:
-     * - `setup`: `--es transport virtual|bluetooth`, `--es favorites light.a,light.b` (replaces the list)
+     * - `setup`: `--es transport virtual|bluetooth`, `--es favorites light.a,light.b` (replaces the list),
+     *   `--es weather weather.x` (or `none`)
      * - `start_bridge`: starts BridgeService (the app must be on screen, as when the user does it)
      * - `connect_watch`: connects the selected watch
      * - `watch_toggle`: `--es eid light.x`, pressed on the virtual watch
@@ -88,6 +89,9 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                                 container.favoritesRepository.remove(it)
                             }
                             wanted.forEach { container.favoritesRepository.add(it) }
+                        }
+                        intent.getStringExtra("weather")?.let { w ->
+                            container.weatherSettings.setEntityId(w.takeIf { it != "none" })
                         }
                         "transport=${container.watchSettings.transport.first()} " +
                             "favorites=${container.favoritesRepository.favorites.first()}"
@@ -116,7 +120,12 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                             "bridge=${container.bridgeStatus.running.value} " +
                             "notifications=${w.notifications.map { it.title }} " +
                             "states=${w.states.values.map { "${it.eid}:${it.st ?: if (it.on) "on" else "off"}" }} " +
-                            "confirm=${w.confirmUnlock}"
+                            "confirm=${w.confirmUnlock} " +
+                            "weather=${w.weather?.let { x ->
+                                "${x.temp}${x.unit}|${x.cond}|${x.days.joinToString(",") {
+                                    "${it.d}:${it.cond}:${it.hi}/${it.lo}"
+                                }}"
+                            }}"
                     }
 
                     else -> "unknown op"

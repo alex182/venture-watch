@@ -14,6 +14,7 @@ import com.venturewatch.companion.data.LockSettings
 import com.venturewatch.companion.data.SecretStore
 import com.venturewatch.companion.data.SettingsRepository
 import com.venturewatch.companion.data.WatchSettingsRepository
+import com.venturewatch.companion.data.WeatherSettings
 import com.venturewatch.companion.diag.EventLog
 import com.venturewatch.companion.diag.LogCategory
 import com.venturewatch.companion.diag.LogFormat
@@ -28,6 +29,7 @@ import com.venturewatch.companion.notify.PhoneNotifications
 import com.venturewatch.companion.ui.settings.ApiChecker
 import com.venturewatch.companion.watch.WatchManager
 import com.venturewatch.companion.watch.WatchSync
+import com.venturewatch.companion.weather.WeatherRepository
 import com.venturewatch.ha.HaConnectionState
 import com.venturewatch.ha.HaRestClient
 import com.venturewatch.ha.HaWebSocketClient
@@ -89,6 +91,15 @@ class AppContainer(context: Context) {
 
     val lockSettings = LockSettings(app.settingsStore)
 
+    val weatherSettings = WeatherSettings(app.settingsStore)
+
+    val weatherRepository = WeatherRepository(
+        appScope,
+        haClient,
+        weatherSettings.entityId,
+        log = { eventLog.log(LogCategory.Ha, it) }
+    )
+
     val haConnectionManager = HaConnectionManager(
         settingsRepository,
         haClient,
@@ -149,6 +160,7 @@ class AppContainer(context: Context) {
         lightControl = lightsRepository,
         haConnected = { haClient.state.value == HaConnectionState.Connected },
         allowUnlock = { lockSettings.allowWatchUnlock.first() },
+        weather = weatherRepository.report,
         log = eventLog::log
     )
 
@@ -179,6 +191,7 @@ class AppContainer(context: Context) {
             }
         }
         lightsRepository.start()
+        weatherRepository.start()
         haConnectionManager.start()
         watchSync.start()
         notificationForwarder.start()

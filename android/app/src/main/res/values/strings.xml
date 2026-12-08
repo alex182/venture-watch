@@ -95,6 +95,12 @@
     <string name="lights_state_on_percent">On, %1$d percent</string>
     <string name="lights_state_off">Off</string>
     <string name="locks_state_locked">Locked</string>
+    <string name="settings_section_weather">Weather on the watch</string>
+    <string name="settings_weather_detail">The watch\'s clock screen shows the current weather and the forecast from this Home Assistant weather entity.</string>
+    <string name="settings_weather_none">None</string>
+    <string name="settings_weather_no_entities">Home Assistant has no weather entity. Add a weather integration in Home Assistant first, such as Met.no.</string>
+    <string name="settings_weather_now">Sent to the watch: %1$s.</string>
+    <string name="settings_weather_now_and_days">Sent to the watch: %1$s. Forecast: %2$s.</string>
     <string name="settings_section_locks">Locks</string>
     <string name="settings_locks_unlock_label">Allow unlocking from the watch</string>
     <string name="settings_locks_unlock_detail">Locking from the watch always works. To unlock, the watch asks you to press the button a second time. Turn this off to only allow locking.</string>

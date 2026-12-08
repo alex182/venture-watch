@@ -12,6 +12,7 @@ import com.venturewatch.protocol.Pong
 import com.venturewatch.protocol.StateUpdate
 import com.venturewatch.protocol.Time
 import com.venturewatch.protocol.WatchMessage
+import com.venturewatch.protocol.Weather
 import com.venturewatch.transport.SendResult
 import com.venturewatch.transport.WatchLinkState
 
@@ -29,6 +30,8 @@ object Summaries {
         is StateUpdate -> "state ${m.eid} ${if (m.on) "on" else "off"}${m.bri?.let { " $it%" } ?: ""}"
 
         is Time -> "time"
+
+        is Weather -> if (m.cond.isEmpty()) "weather cleared" else "weather ${m.cond}, ${m.days.size} days"
 
         is Command -> "cmd ${m.op.name.lowercase()} ${m.eid}" +
             (m.on?.let { " on=$it" } ?: "") + (m.bri?.let { " bri=$it" } ?: "")

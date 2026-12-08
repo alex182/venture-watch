@@ -14,7 +14,9 @@ data class EntityState(
     val friendlyName: String?,
     /** 0-255 when on and dimmable, otherwise null. */
     val brightness: Int?,
-    val supportedColorModes: List<String>
+    val supportedColorModes: List<String>,
+    /** Every attribute as HA sent it (weather: temperature, temperature_unit, ...). */
+    val attributes: JsonObject = JsonObject(emptyMap())
 ) {
     val isOn: Boolean get() = state == "on"
 
@@ -45,7 +47,8 @@ data class EntityState(
                         ?: it.contentOrNull?.toDoubleOrNull()?.toInt()
                 },
                 supportedColorModes = (attrs["supported_color_modes"] as? JsonArray)
-                    ?.mapNotNull { it.string() } ?: emptyList()
+                    ?.mapNotNull { it.string() } ?: emptyList(),
+                attributes = attrs
             )
         }
     }
