@@ -47,6 +47,12 @@ services:
       - "${WATCH_SERIAL:-/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B32044323-if00}:/dev/watch"
     group_add:
       - "${DIALOUT_GID:-20}"
+    # The host's BlueZ, for scripts/ble-probe.py (bleak talks to it over D-Bus).
+    volumes:
+      - ..:/workspace
+      - gradle-cache:/home/dev/.gradle
+      - platformio-cache:/home/dev/.platformio
+      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
     command: ["bash"]
 
   # Configured in T2. Until then HA starts with a fresh default config.

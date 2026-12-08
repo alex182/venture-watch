@@ -14,7 +14,7 @@ The keywords MUST, SHOULD and MAY are used as in RFC 2119.
 ## 2. Advertising and GATT layout
 
 The watch advertises:
-- the complete local name, `Venture Watch` by default (MAY end in a suffix such as `Venture Watch 1A2B`);
+- a complete local name for people to recognise, for example `Venture Watch` or `VentureWatch-8CFE` (the T15 firmware: `VentureWatch-` plus the last 2 bytes of its MAC). The phone finds watches by the service UUID, never by name;
 - the 128-bit service UUID below in the advertising data or the scan response, so the phone can scan with a UUID filter.
 
 | Item | UUID | Properties |

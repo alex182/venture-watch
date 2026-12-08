@@ -15,7 +15,7 @@ cd docker && docker compose build dev && docker compose up -d dev
 | `scripts/` | host check, emulator and helper scripts |
 | `ha-dev/` | config for the throwaway Home Assistant dev instance |
 | `android/` | the Android app (from T4) |
-| `watch-fw/` | minimal watch firmware stub (T15) |
+| `watch-fw/` | minimal watch firmware stub (T15): `scripts/watch-backup.sh`, `watch-flash.sh`, `watch-monitor.sh`, `watch-screenshot.py`, `ble-probe.py` (see watch-fw/README.md) |
 | `docs/` | protocol and setup docs |
 
 ## Android app

@@ -28,3 +28,4 @@ ha-dev/config/secrets.yaml
 ha-dev/.credentials
 .kotlin/
 .cache/
+__pycache__/

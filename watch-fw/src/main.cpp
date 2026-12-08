@@ -1,0 +1,846 @@
+// Venture Watch minimal firmware stub (T15): a NimBLE GATT server that speaks
+// protocol v1 (docs/protocol.md) on the LilyGO T-Watch 2020 V3. A test stub,
+// not the Phase 2 firmware: one screen, the side button and a serial console.
+//
+// Serial (115200 baud): every reassembled message is logged as "RX <json>" and
+// every sent one as "TX <json>". Commands, each followed by Enter:
+//   t  send "cmd toggle" for the first light (same as a side-button press)
+//   s  dump the screen as base64 RGB332 (scripts/watch-screenshot.py)
+//   i  print status        h  help
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <NimBLEDevice.h>
+#include <TFT_eSPI.h>
+#include <Wire.h>
+#include <axp20x.h>
+#include <esp_system.h>
+
+#include "proto.h"
+
+namespace {
+
+constexpr const char* kFwVersion = "0.1.0";
+constexpr const char* kServiceUuid = "a21117bd-efce-4b9b-a732-12914049b42f";
+constexpr const char* kRxUuid = "a21117be-efce-4b9b-a732-12914049b42f";
+constexpr const char* kTxUuid = "a21117bf-efce-4b9b-a732-12914049b42f";
+constexpr const char* kInfoUuid = "a21117c0-efce-4b9b-a732-12914049b42f";
+constexpr uint16_t kPreferredMtu = 247;
+
+constexpr int kPinMotor = 4;     // twatch2020_v3.h MOTOR_PIN
+constexpr int kPinAxpIrq = 35;   // twatch2020_v3.h AXP202_INT (active low)
+constexpr int kPinI2cSda = 21;   // SEN_SDA
+constexpr int kPinI2cScl = 22;   // SEN_SCL
+
+constexpr uint32_t kAckTimeoutMs = 2000;
+constexpr uint8_t kMaxAttempts = 4;  // first send + 3 retries
+constexpr uint32_t kCmdMinGapMs = 300;
+constexpr size_t kMaxEntities = 8;
+constexpr size_t kMaxNotifs = 5;
+
+// Error codes (§5).
+constexpr const char* kErrUnknownType = "unknown_type";
+constexpr const char* kErrBadField = "bad_field";
+
+// Screen colors: white and yellow on black (tickets: watch UI rules).
+constexpr uint16_t kBlack = TFT_BLACK;
+constexpr uint16_t kWhite = TFT_WHITE;
+constexpr uint16_t kYellow = TFT_YELLOW;
+constexpr uint16_t kGrey = 0xBDF7;  // light grey for dividers only
+
+TFT_eSPI tft;
+TFT_eSprite screen(&tft);
+AXP20X_Class axp;
+bool axpOk = false;
+
+NimBLEServer* server = nullptr;
+NimBLECharacteristic* txChr = nullptr;
+NimBLECharacteristic* infoChr = nullptr;
+
+// ---- Events from the NimBLE task to loop() ---------------------------------
+
+enum class EvType : uint8_t { Frame, Connect, Disconnect, Mtu, Reason };
+struct Event {
+  EvType type;
+  uint16_t conn;
+  uint16_t len;  // frame length, the MTU (Mtu) or the disconnect reason (Reason)
+  uint8_t data[256];
+};
+QueueHandle_t events;
+
+void postEvent(EvType type, uint16_t conn, const uint8_t* data = nullptr, size_t len = 0) {
+  Event e;
+  e.type = type;
+  e.conn = conn;
+  e.len = static_cast<uint16_t>(len > sizeof(e.data) && data ? sizeof(e.data) : len);
+  if (data && e.len) memcpy(e.data, data, e.len);
+  xQueueSend(events, &e, pdMS_TO_TICKS(50));
+}
+
+class ServerCallbacks : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer*, ble_gap_conn_desc* desc) override {
+    postEvent(EvType::Connect, desc->conn_handle);
+  }
+  void onDisconnect(NimBLEServer*, ble_gap_conn_desc* desc) override {
+    postEvent(EvType::Disconnect, desc->conn_handle);
+  }
+  void onMTUChange(uint16_t mtu, ble_gap_conn_desc* desc) override {
+    postEvent(EvType::Mtu, desc->conn_handle, nullptr, mtu);
+  }
+};
+
+// Extra GAP listener: NimBLE-Arduino 1.4 doesn't pass the disconnect reason
+// to NimBLEServerCallbacks, and it tells a radio problem from a hang-up
+// (0x208 supervision timeout, 0x213 the phone disconnected).
+int gapListener(ble_gap_event* event, void*) {
+  if (event->type == BLE_GAP_EVENT_DISCONNECT) {
+    postEvent(EvType::Reason, event->disconnect.conn.conn_handle, nullptr,
+              static_cast<size_t>(event->disconnect.reason));
+  }
+  return 0;
+}
+
+class RxCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* chr, ble_gap_conn_desc* desc) override {
+    NimBLEAttValue v = chr->getValue();
+    postEvent(EvType::Frame, desc->conn_handle, v.data(), v.length());
+  }
+};
+
+// ---- State (only touched from loop()) ---------------------------------------
+
+char deviceName[24];
+bool connected = false;
+uint16_t connHandle = 0;
+uint16_t mtu = vw::kMinMtu;
+bool phoneHello = false;
+uint16_t nextId = 0;
+vw::FrameDecoder decoder;
+vw::IdMemory seen;
+
+struct Pending {
+  bool used = false;
+  uint16_t id = 0;
+  uint8_t attempts = 0;
+  uint32_t sentAt = 0;
+  bool isCmd = false;
+  String json;
+};
+Pending pending[4];
+
+struct Entity {
+  char eid[64];
+  char name[20];
+  bool dim;
+  bool known;  // a state has arrived
+  bool on;
+  int bri;     // -1 when not sent
+};
+Entity entities[kMaxEntities];
+size_t entityCount = 0;
+
+enum class CmdUi { None, Sending, NotSent };
+CmdUi cmdUi = CmdUi::None;
+char cmdErr[24] = "";
+uint32_t lastCmdAt = 0;
+
+struct Notif {
+  char title[130];
+  char body[650];
+  char tag[40];
+  uint8_t prio;
+  int64_t ts;
+};
+Notif notifs[kMaxNotifs];  // [0] is the newest
+size_t notifCount = 0;
+
+bool timeKnown = false;
+int64_t epochAtSet = 0;
+int32_t tzOffsetMin = 0;
+uint32_t millisAtSet = 0;
+int64_t lastSyncEpoch = -1;  // when the phone was last connected (for "possibly out of date")
+
+bool dirty = true;
+int lastDrawnMinute = -1;
+
+// Vibration: alternating on/off durations in ms, ended by 0.
+const uint16_t kVibNormal[] = {250, 0};
+const uint16_t kVibUrgent[] = {400, 200, 400, 200, 400, 0};
+const uint16_t* vibPattern = nullptr;
+size_t vibStep = 0;
+uint32_t vibStepAt = 0;
+
+String serialLine;
+
+// ---- Helpers ----------------------------------------------------------------
+
+int64_t nowEpoch() {
+  if (!timeKnown) return -1;
+  return epochAtSet + static_cast<int64_t>((millis() - millisAtSet) / 1000);
+}
+
+using vw::toAscii;
+
+int batteryPercent() {
+  if (!axpOk || !axp.isBatteryConnect()) return -1;
+  int pct = axp.getBattPercentage();
+  return (pct < 0 || pct > 100) ? -1 : pct;
+}
+
+void updateInfo() {
+  char json[64];
+  snprintf(json, sizeof(json), "{\"v\":1,\"fw\":\"%s\",\"bat\":%d}", kFwVersion, batteryPercent());
+  infoChr->setValue(reinterpret_cast<const uint8_t*>(json), strlen(json));
+}
+
+void startVibration(uint8_t prio) {
+  if (prio == 0) return;
+  vibPattern = prio >= 2 ? kVibUrgent : kVibNormal;
+  vibStep = 0;
+  vibStepAt = millis();
+  digitalWrite(kPinMotor, HIGH);
+}
+
+void runVibration() {
+  if (!vibPattern) return;
+  if (millis() - vibStepAt < vibPattern[vibStep]) return;
+  vibStep++;
+  vibStepAt = millis();
+  if (vibPattern[vibStep] == 0) {
+    vibPattern = nullptr;
+    digitalWrite(kPinMotor, LOW);
+    return;
+  }
+  digitalWrite(kPinMotor, (vibStep % 2 == 0) ? HIGH : LOW);
+}
+
+// ---- Sending ----------------------------------------------------------------
+
+void sendJson(const String& json) {
+  if (!connected) return;
+  const uint16_t peerMtu = server->getPeerMTU(connHandle);
+  if (peerMtu >= vw::kMinMtu) mtu = peerMtu;
+  Serial.printf("TX %s\n", json.c_str());
+  vw::encodeFrames(json.c_str(), json.length(), mtu, [](const uint8_t* frame, size_t len) {
+    txChr->setValue(frame, len);
+    txChr->notify();
+    delay(4);  // let NimBLE drain its buffers between frames
+  });
+}
+
+// Sends a message that needs an ack, with the §5 retry policy.
+uint16_t sendTracked(JsonDocument& doc, bool isCmd) {
+  const uint16_t id = nextId++;
+  doc["id"] = id;
+  String json;
+  serializeJson(doc, json);
+  Pending* slot = nullptr;
+  for (Pending& p : pending) {
+    if (!p.used) {
+      slot = &p;
+      break;
+    }
+  }
+  if (!slot) slot = &pending[0];  // drop the oldest if all are busy
+  slot->used = true;
+  slot->id = id;
+  slot->attempts = 1;
+  slot->sentAt = millis();
+  slot->isCmd = isCmd;
+  slot->json = json;
+  sendJson(json);
+  return id;
+}
+
+void sendAck(uint16_t ackId, bool ok, const char* err) {
+  JsonDocument doc;
+  doc["t"] = "ack";
+  doc["id"] = nextId++;
+  doc["ack"] = ackId;
+  doc["ok"] = ok;
+  if (!ok && err) doc["err"] = err;
+  String json;
+  serializeJson(doc, json);
+  sendJson(json);
+}
+
+void sendHello() {
+  JsonDocument doc;
+  doc["t"] = "hello";
+  doc["v"] = 1;
+  doc["name"] = deviceName;
+  JsonArray caps = doc["caps"].to<JsonArray>();
+  caps.add("notify");
+  caps.add("lights");
+  caps.add("vibrate");
+  sendTracked(doc, false);
+}
+
+void requestToggle(const char* source) {
+  Serial.printf("EV toggle requested (%s)\n", source);
+  if (!connected || !phoneHello) {
+    Serial.println("EV cmd not sent: no phone");
+    cmdUi = CmdUi::NotSent;
+    strlcpy(cmdErr, "no phone", sizeof(cmdErr));
+    dirty = true;
+    return;
+  }
+  if (entityCount == 0) {
+    Serial.println("EV cmd not sent: no lights yet");
+    return;
+  }
+  if (millis() - lastCmdAt < kCmdMinGapMs) return;  // §4: at most one cmd per 300 ms
+  lastCmdAt = millis();
+  JsonDocument doc;
+  doc["t"] = "cmd";
+  doc["eid"] = entities[0].eid;
+  doc["op"] = "toggle";
+  sendTracked(doc, true);
+  cmdUi = CmdUi::Sending;
+  dirty = true;
+}
+
+void runRetries() {
+  for (Pending& p : pending) {
+    if (!p.used || millis() - p.sentAt < kAckTimeoutMs) continue;
+    if (p.attempts < kMaxAttempts) {
+      p.attempts++;
+      p.sentAt = millis();
+      Serial.printf("EV retry %u of id %u\n", p.attempts - 1, p.id);
+      sendJson(p.json);
+    } else {
+      Serial.printf("EV id %u failed: no ack\n", p.id);
+      if (p.isCmd) {
+        cmdUi = CmdUi::NotSent;
+        strlcpy(cmdErr, "no answer", sizeof(cmdErr));
+        dirty = true;
+      }
+      p.used = false;
+    }
+  }
+}
+
+// ---- Receiving --------------------------------------------------------------
+
+Entity* findEntity(const char* eid) {
+  for (size_t i = 0; i < entityCount; i++) {
+    if (strcmp(entities[i].eid, eid) == 0) return &entities[i];
+  }
+  return nullptr;
+}
+
+void removeNotifsWithTag(const char* tag) {
+  size_t w = 0;
+  for (size_t r = 0; r < notifCount; r++) {
+    if (strcmp(notifs[r].tag, tag) != 0) {
+      if (w != r) notifs[w] = notifs[r];
+      w++;
+    }
+  }
+  notifCount = w;
+}
+
+// Applies one message. Returns nullptr on success or an error code for the ack.
+const char* apply(const char* t, JsonDocument& doc) {
+  if (strcmp(t, "hello") == 0) {
+    if (!doc["v"].is<int>() || !doc["name"].is<const char*>()) return kErrBadField;
+    phoneHello = true;
+    dirty = true;
+    Serial.printf("EV phone hello: v%d %s\n", doc["v"].as<int>(), doc["name"].as<const char*>());
+    return nullptr;
+  }
+  if (strcmp(t, "notify") == 0) {
+    if (!doc["title"].is<const char*>() || !doc["body"].is<const char*>() || !doc["prio"].is<int>() ||
+        !doc["ts"].is<int64_t>()) {
+      return kErrBadField;
+    }
+    const int prio = doc["prio"];
+    if (prio < 0 || prio > 2) return kErrBadField;
+    const char* tag = doc["tag"] | "";
+    if (*tag) removeNotifsWithTag(tag);  // same tag replaces
+    if (notifCount == kMaxNotifs) notifCount--;
+    memmove(&notifs[1], &notifs[0], notifCount * sizeof(Notif));
+    Notif& n = notifs[0];
+    toAscii(doc["title"], n.title, sizeof(n.title));
+    toAscii(doc["body"], n.body, sizeof(n.body));
+    strlcpy(n.tag, tag, sizeof(n.tag));
+    n.prio = static_cast<uint8_t>(prio);
+    n.ts = doc["ts"];
+    notifCount++;
+    startVibration(n.prio);
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "notify_clear") == 0) {
+    if (!doc["tag"].is<const char*>()) return kErrBadField;
+    removeNotifsWithTag(doc["tag"]);
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "entities") == 0) {
+    JsonArray items = doc["items"];
+    if (items.isNull() || items.size() > kMaxEntities) return kErrBadField;
+    for (JsonObject item : items) {
+      if (!item["eid"].is<const char*>() || !item["name"].is<const char*>() || !item["kind"].is<const char*>() ||
+          !item["dim"].is<bool>()) {
+        return kErrBadField;
+      }
+    }
+    entityCount = 0;
+    for (JsonObject item : items) {
+      if (strcmp(item["kind"], "light") != 0) continue;  // skip kinds we don't know
+      Entity& e = entities[entityCount++];
+      strlcpy(e.eid, item["eid"], sizeof(e.eid));
+      toAscii(item["name"], e.name, sizeof(e.name));
+      e.dim = item["dim"];
+      e.known = false;
+      e.on = false;
+      e.bri = -1;
+    }
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "state") == 0) {
+    if (!doc["eid"].is<const char*>() || !doc["on"].is<bool>()) return kErrBadField;
+    if (!doc["bri"].isNull() && (!doc["bri"].is<int>() || doc["bri"] < 0 || doc["bri"] > 100)) return kErrBadField;
+    Entity* e = findEntity(doc["eid"]);
+    if (!e) return nullptr;  // §4: unknown eid in state is acked ok and ignored
+    e->known = true;
+    e->on = doc["on"];
+    e->bri = doc["bri"] | -1;
+    if (e == &entities[0] && cmdUi == CmdUi::Sending) cmdUi = CmdUi::None;
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "time") == 0) {
+    if (!doc["epoch"].is<int64_t>() || !doc["tz_offset_min"].is<int>()) return kErrBadField;
+    epochAtSet = doc["epoch"];
+    tzOffsetMin = doc["tz_offset_min"];
+    millisAtSet = millis();
+    timeKnown = true;
+    dirty = true;
+    return nullptr;
+  }
+  return kErrUnknownType;
+}
+
+void handleAck(JsonDocument& doc) {
+  if (!doc["ack"].is<int>()) return;
+  const uint16_t ackId = doc["ack"];
+  const bool ok = doc["ok"] | false;
+  for (Pending& p : pending) {
+    if (!p.used || p.id != ackId) continue;
+    p.used = false;
+    if (p.isCmd && !ok) {
+      cmdUi = CmdUi::NotSent;
+      strlcpy(cmdErr, doc["err"] | "failed", sizeof(cmdErr));
+      dirty = true;
+    }
+  }
+}
+
+void handleMessage(const char* msg, size_t len) {
+  Serial.print("RX ");
+  Serial.write(reinterpret_cast<const uint8_t*>(msg), len);
+  Serial.println();
+
+  JsonDocument doc;
+  if (deserializeJson(doc, msg, len) || !doc.is<JsonObject>()) {
+    Serial.println("EV bad_json: not acked (no id)");
+    return;
+  }
+  if (!doc["id"].is<int>() || doc["id"] < 0 || doc["id"] > 65535) {
+    Serial.println("EV no valid id: not acked");
+    return;
+  }
+  const uint16_t id = doc["id"];
+  const char* t = doc["t"] | "";
+
+  if (strcmp(t, "ack") == 0) return handleAck(doc);
+  if (strcmp(t, "pong") == 0) return;
+  if (strcmp(t, "ping") == 0) {
+    char pong[40];
+    snprintf(pong, sizeof(pong), "{\"t\":\"pong\",\"id\":%u}", id);
+    return sendJson(pong);
+  }
+
+  bool ok;
+  const char* err;
+  if (seen.find(id, &ok, &err)) {
+    Serial.printf("EV repeat of id %u: acked again, not applied\n", id);
+    return sendAck(id, ok, err);
+  }
+  err = *t ? apply(t, doc) : kErrBadField;
+  ok = err == nullptr;
+  seen.remember(id, ok, err);
+  sendAck(id, ok, err);
+  if (ok && strcmp(t, "hello") == 0) sendHello();
+}
+
+void onConnect(uint16_t conn) {
+  connected = true;
+  connHandle = conn;
+  mtu = vw::kMinMtu;
+  phoneHello = false;
+  decoder.reset();
+  seen.clear();
+  for (Pending& p : pending) p.used = false;
+  updateInfo();
+  Serial.printf("EV connected (handle %u)\n", conn);
+  // Ask for a forgiving link: 15-30 ms interval, no latency, 4 s supervision
+  // timeout. Linux centrals default to 420 ms, which a busy adapter (scanning
+  // while connected) easily misses. The central may refuse; that's fine.
+  server->updateConnParams(conn, 12, 24, 0, 400);
+  dirty = true;
+}
+
+void onDisconnect() {
+  connected = false;
+  phoneHello = false;
+  decoder.reset();
+  seen.clear();
+  for (Pending& p : pending) p.used = false;
+  if (cmdUi == CmdUi::Sending) cmdUi = CmdUi::None;
+  lastSyncEpoch = nowEpoch();
+  Serial.println("EV disconnected, advertising again");
+  dirty = true;
+}
+
+void processEvents() {
+  Event e;
+  while (xQueueReceive(events, &e, 0) == pdTRUE) {
+    switch (e.type) {
+      case EvType::Connect:
+        onConnect(e.conn);
+        break;
+      case EvType::Disconnect:
+        onDisconnect();
+        break;
+      case EvType::Reason:
+        Serial.printf("EV disconnect reason 0x%03x%s\n", e.len,
+                      e.len == 0x208 ? " (supervision timeout: radio link lost)"
+                      : e.len == 0x213 ? " (the phone disconnected)" : "");
+        break;
+      case EvType::Mtu:
+        mtu = e.len;
+        Serial.printf("EV mtu %u\n", mtu);
+        break;
+      case EvType::Frame:
+        switch (decoder.feed(e.data, e.len)) {
+          case vw::FrameResult::Complete:
+            handleMessage(decoder.message(), decoder.length());
+            break;
+          case vw::FrameResult::Rejected:
+            Serial.printf("EV frame rejected (header %02x)\n", e.len ? e.data[0] : 0);
+            break;
+          case vw::FrameResult::Partial:
+            break;
+        }
+        break;
+    }
+  }
+}
+
+// ---- Screen -----------------------------------------------------------------
+
+void formatClock(int64_t epoch, char* out, size_t size) {
+  const time_t local = static_cast<time_t>(epoch + static_cast<int64_t>(tzOffsetMin) * 60);
+  struct tm tm;
+  gmtime_r(&local, &tm);
+  snprintf(out, size, "%02d:%02d", tm.tm_hour, tm.tm_min);
+}
+
+// Draws text word-wrapped into maxLines lines; the last line ends in "..." if cut.
+void drawWrapped(const char* text, int x, int y, int maxW, int lineH, int maxLines) {
+  char line[96];
+  const char* p = text;
+  for (int n = 0; n < maxLines && *p; n++) {
+    while (*p == ' ') p++;
+    size_t fit = 0;
+    size_t lastSpace = 0;
+    for (size_t i = 1; p[i - 1] && i < sizeof(line); i++) {
+      memcpy(line, p, i);
+      line[i] = '\0';
+      if (screen.textWidth(line) > maxW) break;
+      fit = i;
+      if (p[i] == ' ' || p[i] == '\0') lastSpace = i;
+    }
+    size_t take = (p[fit] == '\0' || lastSpace == 0) ? fit : lastSpace;
+    const bool lastLine = n == maxLines - 1;
+    if (lastLine && p[take] != '\0') {
+      // Cut: make room for "..." on the final line.
+      while (take > 0) {
+        memcpy(line, p, take);
+        strcpy(line + take, "...");
+        if (screen.textWidth(line) <= maxW) break;
+        take--;
+      }
+    } else {
+      memcpy(line, p, take);
+      line[take] = '\0';
+    }
+    screen.drawString(line, x, y + n * lineH);
+    p += take;
+  }
+}
+
+void render() {
+  screen.fillSprite(kBlack);
+  screen.setTextDatum(TL_DATUM);
+  char buf[48];
+
+  // 1. Clock.
+  screen.setFreeFont(&FreeSansBold24pt7b);
+  screen.setTextColor(kWhite, kBlack);
+  if (timeKnown) {
+    formatClock(nowEpoch(), buf, sizeof(buf));
+  } else {
+    strlcpy(buf, "--:--", sizeof(buf));
+  }
+  screen.setTextDatum(TC_DATUM);
+  screen.drawString(buf, 120, 2);
+  screen.setTextDatum(TL_DATUM);
+
+  // 2. Link status: a shape and words, never color alone.
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  if (connected) {
+    screen.fillCircle(14, 62, 8, kWhite);
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString(phoneHello ? "Phone linked" : "Phone found", 30, 52);
+  } else {
+    screen.drawCircle(14, 62, 8, kYellow);
+    screen.drawCircle(14, 62, 7, kYellow);
+    screen.setTextColor(kYellow, kBlack);
+    if (lastSyncEpoch >= 0) {
+      char t[8];
+      formatClock(lastSyncEpoch, t, sizeof(t));
+      snprintf(buf, sizeof(buf), "Offline %s", t);  // "No phone. Last 20:21" doesn't fit
+      screen.drawString(buf, 30, 52);
+    } else {
+      screen.drawString("No phone", 30, 52);
+    }
+  }
+  screen.drawFastHLine(0, 82, 240, kGrey);
+
+  // 3. Newest notification.
+  if (notifCount > 0) {
+    const Notif& n = notifs[0];
+    screen.setFreeFont(&FreeSansBold18pt7b);
+    screen.setTextColor(kYellow, kBlack);
+    drawWrapped(n.title, 4, 88, 232, 34, 1);
+    screen.setFreeFont(&FreeSansBold12pt7b);
+    screen.setTextColor(kWhite, kBlack);
+    drawWrapped(n.body, 4, 124, 232, 26, 2);
+  } else {
+    screen.setFreeFont(&FreeSansBold12pt7b);
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString("No notifications", 4, 110);
+  }
+  screen.drawFastHLine(0, 178, 240, kGrey);
+
+  // 4. First light: name, then state with a filled (on) or hollow (off) circle.
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextColor(kWhite, kBlack);
+  if (entityCount == 0) {
+    screen.drawString("No lights", 4, 196);
+  } else {
+    const Entity& e = entities[0];
+    drawWrapped(e.name, 4, 182, 232, 26, 1);
+    screen.setFreeFont(&FreeSansBold18pt7b);
+    if (cmdUi == CmdUi::NotSent) {
+      screen.setTextColor(kYellow, kBlack);
+      snprintf(buf, sizeof(buf), "Not sent");
+    } else if (cmdUi == CmdUi::Sending) {
+      snprintf(buf, sizeof(buf), "Sending...");
+    } else if (!e.known) {
+      snprintf(buf, sizeof(buf), "Unknown");
+    } else if (e.on && e.bri >= 0) {
+      snprintf(buf, sizeof(buf), "On %d%%", e.bri);
+    } else {
+      snprintf(buf, sizeof(buf), e.on ? "On" : "Off");
+    }
+    if (e.known && cmdUi == CmdUi::None) {
+      if (e.on) {
+        screen.fillCircle(16, 223, 11, kYellow);
+      } else {
+        screen.drawCircle(16, 223, 11, kWhite);
+        screen.drawCircle(16, 223, 10, kWhite);
+      }
+      screen.drawString(buf, 36, 206);
+    } else {
+      screen.drawString(buf, 4, 206);
+    }
+  }
+
+  screen.pushSprite(0, 0);
+  dirty = false;
+}
+
+// ---- Serial console -----------------------------------------------------------
+
+// Prints the screen as base64 of run-length pairs (count 1-255, RGB332 pixel).
+// The screen is mostly black, so this is ~20x smaller than raw pixels and the
+// dump takes well under a second at 115200 baud (loop() is blocked meanwhile).
+void dumpScreen() {
+  static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const auto* px = static_cast<const uint8_t*>(screen.getPointer());
+  const size_t total = 240 * 240;
+  Serial.printf("#SHOT 240 240 rgb332-rle %u\n", static_cast<unsigned>(total));
+  char out[80];
+  size_t o = 0;
+  uint8_t pend[3];
+  size_t np = 0;
+  auto flush3 = [&](bool final) {
+    if (np == 0) return;
+    const uint32_t v = (pend[0] << 16) | ((np > 1 ? pend[1] : 0) << 8) | (np > 2 ? pend[2] : 0);
+    out[o++] = kB64[(v >> 18) & 63];
+    out[o++] = kB64[(v >> 12) & 63];
+    out[o++] = np > 1 ? kB64[(v >> 6) & 63] : '=';
+    out[o++] = np > 2 ? kB64[v & 63] : '=';
+    np = 0;
+    if (o >= 76 || final) {
+      out[o++] = '\n';
+      Serial.write(reinterpret_cast<uint8_t*>(out), o);
+      o = 0;
+    }
+  };
+  auto put = [&](uint8_t b) {
+    pend[np++] = b;
+    if (np == 3) flush3(false);
+  };
+  for (size_t i = 0; i < total;) {
+    size_t run = 1;
+    while (i + run < total && run < 255 && px[i + run] == px[i]) run++;
+    put(static_cast<uint8_t>(run));
+    put(px[i]);
+    i += run;
+  }
+  flush3(true);
+  if (o) {
+    out[o++] = '\n';
+    Serial.write(reinterpret_cast<uint8_t*>(out), o);
+  }
+  Serial.println("#END");
+}
+
+void printStatus() {
+  Serial.printf("EV status: %s, connected=%d hello=%d mtu=%u lights=%u notifs=%u bat=%d\n", deviceName, connected,
+                phoneHello, mtu, static_cast<unsigned>(entityCount), static_cast<unsigned>(notifCount),
+                batteryPercent());
+}
+
+void handleSerial() {
+  while (Serial.available()) {
+    const char c = static_cast<char>(Serial.read());
+    if (c != '\n' && c != '\r') {
+      if (serialLine.length() < 32) serialLine += c;
+      continue;
+    }
+    serialLine.trim();
+    if (serialLine == "t") {
+      requestToggle("serial");
+    } else if (serialLine == "s") {
+      if (dirty) render();
+      dumpScreen();
+    } else if (serialLine == "i") {
+      printStatus();
+    } else if (serialLine == "h") {
+      Serial.println("EV commands: t = toggle first light, s = screenshot, i = status");
+    }
+    serialLine = "";
+  }
+}
+
+void pollButton() {
+  if (!axpOk || digitalRead(kPinAxpIrq) != LOW) return;
+  axp.readIRQ();
+  const bool pressed = axp.isPEKShortPressIRQ();
+  axp.clearIRQ();
+  if (pressed) requestToggle("button");
+}
+
+// ---- Setup --------------------------------------------------------------------
+
+void setupPower() {
+  Wire.begin(kPinI2cSda, kPinI2cScl);
+  axpOk = axp.begin(Wire, AXP202_SLAVE_ADDRESS) == AXP_PASS;
+  if (!axpOk) {
+    Serial.println("EV AXP202 not found");
+    return;
+  }
+  // The 2020 V3 backlight runs from LDO2 (TTGO_TWatch_Library openBL()).
+  axp.setLDO2Voltage(3300);
+  axp.setPowerOutPut(AXP202_LDO2, AXP202_ON);
+  axp.adc1Enable(AXP202_BATT_VOL_ADC1 | AXP202_BATT_CUR_ADC1, AXP202_ON);
+  axp.enableIRQ(AXP202_ALL_IRQ, AXP202_OFF);
+  axp.enableIRQ(AXP202_PEK_SHORTPRESS_IRQ, AXP202_ON);
+  axp.clearIRQ();
+  pinMode(kPinAxpIrq, INPUT);  // open drain with an external pull-up
+}
+
+void setupBle() {
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_BT);
+  snprintf(deviceName, sizeof(deviceName), "VentureWatch-%02X%02X", mac[4], mac[5]);
+
+  NimBLEDevice::init(deviceName);
+  NimBLEDevice::setMTU(kPreferredMtu);
+  server = NimBLEDevice::createServer();
+  server->setCallbacks(new ServerCallbacks());
+  NimBLEDevice::setCustomGapHandler(gapListener);
+
+  NimBLEService* svc = server->createService(kServiceUuid);
+  NimBLECharacteristic* rx = svc->createCharacteristic(kRxUuid, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  rx->setCallbacks(new RxCallbacks());
+  txChr = svc->createCharacteristic(kTxUuid, NIMBLE_PROPERTY::NOTIFY);
+  infoChr = svc->createCharacteristic(kInfoUuid, NIMBLE_PROPERTY::READ);
+  updateInfo();
+  svc->start();
+
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  adv->addServiceUUID(kServiceUuid);
+  adv->setScanResponse(true);  // the name goes in the scan response
+  adv->start();
+  Serial.printf("EV advertising as %s, service %s, fw %s\n", deviceName, kServiceUuid, kFwVersion);
+}
+
+}  // namespace
+
+void setup() {
+  Serial.begin(115200);
+  delay(50);
+  Serial.println();
+  Serial.printf("EV Venture Watch stub %s booting\n", kFwVersion);
+  events = xQueueCreate(48, sizeof(Event));
+  pinMode(kPinMotor, OUTPUT);
+  digitalWrite(kPinMotor, LOW);
+  setupPower();
+  tft.init();
+  tft.setRotation(2);  // as TTGO_TWatch_Library does for the 2020 watches
+  screen.setColorDepth(8);
+  screen.createSprite(240, 240);
+  render();
+  setupBle();
+}
+
+void loop() {
+  processEvents();
+  runRetries();
+  handleSerial();
+  pollButton();
+  runVibration();
+
+  static uint32_t lastInfo = 0;
+  if (millis() - lastInfo > 30000) {
+    lastInfo = millis();
+    updateInfo();
+  }
+  if (timeKnown) {
+    const int minute = static_cast<int>((nowEpoch() / 60) % 60);
+    if (minute != lastDrawnMinute) {
+      lastDrawnMinute = minute;
+      dirty = true;
+    }
+  }
+  if (dirty) render();
+  delay(5);
+}

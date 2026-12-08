@@ -58,8 +58,30 @@ What was checked this way on 2026-12-08 (emulator, API 37):
 
 ## With the real watch (T15)
 
-netsim can't use the host's Bluetooth adapter, so the real T-Watch needs the T15 firmware and a physical Android phone connected with `adb`:
+netsim can't use the host's Bluetooth adapter. So the real T-Watch is tested in two ways: from the dev host's own adapter with `scripts/ble-probe.py`, and with the app on a physical Android phone. Firmware details are in [watch-fw/README.md](../watch-fw/README.md).
 
-1. Flash the T15 firmware (it advertises the same service).
-2. `adb install` the debug APK on the phone. In the app, go to **Watch → Bluetooth watch → Search → Connect**.
-3. Use "Send a test notification", then press the watch's button to send a `cmd`. Both appear in `adb logcat -s VentureBle VentureWatchSync`.
+**From the dev host (no phone):**
+
+1. `scripts/watch-backup.sh` once, then `scripts/watch-flash.sh`.
+2. `scripts/ble-probe.py --shots .cache/probe-shots`. This runs every protocol step against the watch, checks each message on the watch's serial log, and saves a watch screenshot after each step. It needs Bluetooth turned on on the host: no rfkill block, adapter powered.
+
+**With a phone:** connect the phone over USB with USB debugging turned on. Run these commands on the host, not in the container, because the container's `adb` can't see USB phones:
+
+```bash
+adb install -r -t ~/Downloads/venture-watch-debug.apk        # or android/app/build/outputs/apk/debug/app-debug.apk
+# Optional, debug build only: point the app at the dev HA. The token goes as a file (D4).
+pkg=com.venturewatch.companion; dir=/sdcard/Android/data/$pkg/files
+adb shell mkdir -p $dir && adb push ha-dev/.token $dir/ha-token.txt
+adb shell am broadcast -a $pkg.DEBUG_CONFIGURE -n $pkg/.debug.DebugConfigureReceiver \
+  --es url http://<host LAN IP>:8123 --ez allow_http true
+```
+
+In the app, go to **Watch → Bluetooth watch → Search**, pick `VentureWatch-XXXX`, then **Connect**. "Send a test notification" shows on the watch. The side button (or serial `t`) sends a `cmd`. Both appear in `adb logcat -s VentureBle VentureWatchSync` and on the watch's serial log (`scripts/watch-monitor.sh`).
+
+### When the host's Bluetooth is flaky
+
+Tested on 2026-12-08 with the dev host's Intel AC 9260:
+- While another program keeps the adapter scanning, connection setup often fails, and open links drop. The watch logs **disconnect reason 0x228** ("instant passed": link-layer packets were lost). The GNOME Settings Bluetooth page counts, because it scans for as long as it is open. Check with `bluetoothctl show`: `Discovering: yes` while nothing of ours is scanning. Close that page before testing.
+- Linux asks for a 420 ms supervision timeout by default. The firmware asks for 4 s after connecting (15–30 ms interval, no latency), so short radio gaps don't end the link.
+- `ble-probe.py` retries the connection up to 5 times.
+- The watch logs the reason for every disconnect, so radio problems (0x208, 0x228) can be told apart from a normal hang-up (0x213).

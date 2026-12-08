@@ -1,0 +1,89 @@
+// Venture Watch protocol v1: framing and duplicate-id memory (docs/protocol.md §3, §5).
+// Plain C++ with no Arduino dependencies, so it is unit tested on the host
+// (pio test -e native) against the same cases as android/core-protocol.
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+namespace vw {
+
+constexpr size_t kMaxMessage = 4096;
+constexpr uint8_t kFirst = 0x80;
+constexpr uint8_t kLast = 0x40;
+constexpr uint8_t kSeqMask = 0x3F;
+constexpr size_t kMinMtu = 23;
+
+enum class FrameResult { Partial, Complete, Rejected };
+
+// Reassembles frames into one message, following the table in §3. After
+// Complete, message() is a NUL-terminated copy valid until the next feed().
+class FrameDecoder {
+ public:
+  FrameResult feed(const uint8_t* frame, size_t len);
+  void reset();
+  const char* message() const { return buf_; }
+  size_t length() const { return len_; }
+
+ private:
+  char buf_[kMaxMessage + 1] = {};
+  size_t len_ = 0;
+  uint8_t expected_ = 0;
+  bool inProgress_ = false;
+};
+
+// Payload bytes per frame at a given ATT MTU: MTU − 3 for ATT, − 1 for the header.
+inline size_t payloadPerFrame(size_t mtu) { return (mtu < kMinMtu ? kMinMtu : mtu) - 4; }
+
+// Splits msg into frames for the MTU and calls sink(frame, frameLen) for each.
+// Returns the number of frames, or 0 if msg is empty or longer than kMaxMessage.
+template <typename Sink>
+size_t encodeFrames(const char* msg, size_t len, size_t mtu, Sink sink) {
+  if (len == 0 || len > kMaxMessage) return 0;
+  const size_t per = payloadPerFrame(mtu);
+  uint8_t frame[1 + 514];
+  size_t offset = 0;
+  size_t count = 0;
+  while (offset < len) {
+    const size_t n = (len - offset < per) ? len - offset : per;
+    uint8_t header = static_cast<uint8_t>(count & kSeqMask);
+    if (offset == 0) header |= kFirst;
+    if (offset + n == len) header |= kLast;
+    frame[0] = header;
+    memcpy(frame + 1, msg + offset, n);
+    sink(frame, n + 1);
+    offset += n;
+    count++;
+  }
+  return count;
+}
+
+// Remembers the last 16 received ids and how each was acked (§5), so a retry
+// is acked the same way without being applied twice.
+class IdMemory {
+ public:
+  static constexpr size_t kSize = 16;
+  void remember(uint16_t id, bool ok, const char* err);
+  // Returns true if id was seen; then *ok and *err (nullptr when ok) say how it was acked.
+  bool find(uint16_t id, bool* ok, const char** err) const;
+  void clear();
+
+ private:
+  struct Entry {
+    bool used = false;
+    uint16_t id = 0;
+    bool ok = false;
+    const char* err = nullptr;  // always a string literal (error constants)
+  };
+  Entry entries_[kSize];
+  size_t next_ = 0;
+};
+
+// Copies UTF-8 text into an ASCII buffer for the watch's ASCII-only fonts,
+// transliterating what it can: "…" → "...", ä → "ae", é → "e", ß → "ss",
+// curly quotes and dashes → ASCII, "°" → " deg ". Other code points become
+// '?', control characters a space. Always NUL-terminates; cuts at outSize − 1.
+void toAscii(const char* in, char* out, size_t outSize);
+
+}  // namespace vw

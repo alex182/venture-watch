@@ -17,3 +17,14 @@ in_dev() {
 
 log() { printf '[%s] %s\n' "$(basename "$0")" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+
+# in_fw "$@" re-runs the calling script inside a fresh `fw` container, which has
+# the watch's USB serial port at /dev/watch (T15).
+in_fw() {
+  if [ ! -e /dev/watch ]; then
+    [ -f /.dockerenv ] && die "/dev/watch is missing: run this from the host, not the dev container"
+    local rel="${0#"$REPO_ROOT"/}"
+    case "$0" in /*) ;; *) rel="$(realpath --relative-to="$REPO_ROOT" "$0")" ;; esac
+    exec "${COMPOSE[@]}" --profile watch run --rm -T fw "/workspace/$rel" "$@"
+  fi
+}

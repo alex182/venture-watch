@@ -1,0 +1,64 @@
+# Watch firmware stub (T15)
+
+A small test firmware for the **LilyGO T-Watch 2020 V3**. It speaks the BLE protocol in [docs/protocol.md](../docs/protocol.md), so the app's real BLE path can be tested on real hardware. This is not the Phase 2 firmware: one screen, the side button, and a serial console.
+
+## What it does
+
+- Advertises the service UUID as `VentureWatch-XXXX`, where XXXX is the last 2 bytes of the Bluetooth MAC. The name is in the scan response. The preferred MTU is 247.
+- `RX` (write and write without response), `TX` (notify) and `INFO` (read, `{"v":1,"fw":"0.1.0","bat":N}`, battery from the AXP202) work as the spec says. That includes frame reassembly, the hello handshake, acks, memory of the last 16 ids, `ping`/`pong`, and the 2 s timeout with 3 retries for its own `hello` and `cmd`.
+- Logs every reassembled message to serial at 115200 baud as `RX <json>`, every sent one as `TX <json>`, and everything else as `EV …`.
+- **Side button** (short press, through the AXP202 interrupt on GPIO 35), or serial `t` + Enter: sends `cmd toggle` for the first light in the last `entities` list.
+- **Screen:** white and yellow on black, 4 items: clock, phone link (a filled or hollow circle plus words), the newest notification, and the first light (name, then On/Off with a filled or hollow circle). A light changes on screen only when a `state` arrives. Until then it shows "Sending...", or "Not sent" if the phone refused or never answered.
+- **Vibration:** one 250 ms buzz for `prio` 1, and three 400 ms buzzes for `prio` 2.
+- **Serial `s`:** prints the screen buffer (base64 of run-length-encoded RGB332, under 1 s). `scripts/watch-screenshot.py` turns it into a PNG. The firmware draws into this buffer and copies it to the panel, so the PNG is exactly what the display shows.
+- **Disconnect reasons:** every disconnect is logged with its reason, for example `EV disconnect reason 0x213 (the phone disconnected)`. After connecting, the watch asks for a 4 s supervision timeout. See docs/ble.md, "When the host's Bluetooth is flaky".
+
+**Why Arduino and not ESP-IDF:** NimBLE-Arduino, TFT_eSPI and the AXP202 library cover everything in a few hundred lines. The pinned versions are on Arduino core 2.x (PlatformIO `espressif32@6.9.0`), where all three are stable.
+
+## Pins (verified)
+
+These are taken from LilyGO's `TTGO_TWatch_Library`, `src/board/twatch2020_v3.h` and `src/TTGO.h`. They were checked on 2026-12-08.
+
+| Function | Pin |
+|---|---|
+| ST7789 240×240: MOSI, SCLK, CS, DC | 19, 18, 5, 27 (no MISO, no RST). Rotation 2, no inversion |
+| Backlight | GPIO 15 **and** AXP202 LDO2 at 3.3 V |
+| AXP202 (I2C SDA, SCL; IRQ) | 21, 22; GPIO 35, active low |
+| Vibration motor | GPIO 4 |
+| Touch FT6336 (not used) | SDA 23, SCL 32, INT 38, RST 14 |
+
+## Use
+
+Everything runs in the `fw` container, which has the watch's USB serial port at `/dev/watch`. Run the commands from the host.
+
+```bash
+scripts/watch-backup.sh            # once, before the first flash (see below)
+scripts/watch-flash.sh             # build and flash; refuses without a verified backup
+scripts/watch-monitor.sh           # serial log; type t / s / i / h + Enter
+scripts/watch-screenshot.py .cache/watch.png
+scripts/ble-probe.py --shots .cache/probe-shots   # BLE test from the host's adapter
+```
+
+Unit tests for the framing code, including the spec's worked example byte for byte, run on the host:
+
+```bash
+docker compose -f docker/docker-compose.yml exec -T -w /workspace/watch-fw dev pio test -e native
+```
+
+Opening the serial port does not reset the watch: the scripts hold RTS and DTR asserted together (see `scripts/watch_serial.py`).
+
+## Backup and restore
+
+`scripts/watch-backup.sh` reads all 16 MB of flash into `watch-fw/backup/factory-<date>.bin`. It then has the chip compare the file with its own flash, and writes the file's SHA-256 next to it. `watch-fw/backup/` is git-ignored. Also keep a copy somewhere outside the repo, because `git clean -x` would delete it. `scripts/watch-flash.sh` refuses to flash if there is no 16 MB backup or its SHA-256 doesn't match.
+
+The factory firmware that shipped on this watch is LilyGO's LilyGoLib demo. To put it back:
+
+```bash
+docker compose -f docker/docker-compose.yml --profile watch run --rm fw \
+  esptool --port /dev/watch --baud 921600 write-flash 0 /workspace/watch-fw/backup/factory-<date>.bin
+```
+
+## Not done here (Phase 2)
+
+- Encryption: the characteristics don't require an encrypted link yet. The spec says SHOULD, and the phone works either way (see docs/ble.md).
+- Touch, the notification list, light brightness, deep sleep, the RTC chip.

@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         openjdk-${JDK_VERSION}-jdk-headless \
         ca-certificates curl git unzip zip jq socat \
         python3 python3-venv python3-pip python3-websockets \
+        g++ make \
         libpulse0 libnss3 libnspr4 libxcomposite1 libxcursor1 libxdamage1 libxi6 libxtst6 \
         libxrandr2 libxkbfile1 libx11-xcb1 libxkbcommon0 libgbm1 libdrm2 libgl1 libegl1 \
         libasound2t64 libdbus-1-3 libfontconfig1 libbz2-1.0 \
