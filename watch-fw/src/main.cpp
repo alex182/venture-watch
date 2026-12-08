@@ -808,7 +808,7 @@ void renderClock() {
     drawWrapped(line, 4, 200, 232, 26, 1);
   } else {
     screen.setTextColor(kWhite, kBlack);
-    screen.drawString("Press twice: more", 4, 200);
+    screen.drawString("Tap for more", 4, 200);  // or a double press, or a swipe
   }
   screen.pushSprite(0, 0);
   dirty = false;
