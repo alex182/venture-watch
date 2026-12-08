@@ -413,8 +413,8 @@ async def main():
             shot("lock-press-again")
             await press()
             cmd = await link.recv(lambda x: x.get("t") == "cmd", 3)
-            check(cmd is not None and cmd.get("eid") == "lock.front_door" and cmd.get("op") == "toggle",
-                  "second press sends cmd toggle lock.front_door")
+            check(cmd is not None and cmd.get("eid") == "lock.front_door" and cmd.get("op") == "set"
+                  and cmd.get("on") is False, "second press sends cmd set on:false (unlock) for lock.front_door")
             if cmd:
                 await answer(cmd)
                 m, _ = await link.send({"t": "state", "eid": "lock.front_door", "on": False, "st": "unlocked"}, mtu - 4)
@@ -423,7 +423,8 @@ async def main():
 
             await press()  # unlocked: one press locks
             cmd = await link.recv(lambda x: x.get("t") == "cmd", 3)
-            check(cmd is not None and cmd.get("eid") == "lock.front_door", "one press locks an unlocked lock")
+            check(cmd is not None and cmd.get("eid") == "lock.front_door" and cmd.get("op") == "set"
+                  and cmd.get("on") is True, "one press sends set on:true (lock) for an unlocked lock")
             if cmd:
                 await answer(cmd)
                 m, _ = await link.send({"t": "state", "eid": "lock.front_door", "on": True, "st": "locked"}, mtu - 4)

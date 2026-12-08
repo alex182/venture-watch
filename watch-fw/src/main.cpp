@@ -133,6 +133,12 @@ struct Pending {
 };
 Pending pending[4];
 
+// Venture screen: a two-line header (time, newest notification), then a list
+// of kListRows controls, kRowH px each. A tap on a row toggles that control.
+constexpr int kListTop = 60;
+constexpr int kRowH = 60;
+constexpr size_t kListRows = 3;
+
 struct Entity {
   char eid[64];
   char name[20];
@@ -145,7 +151,20 @@ struct Entity {
 };
 Entity entities[kMaxEntities];
 size_t entityCount = 0;
-size_t sel = 0;  // the item the button acts on; a long press moves to the next one
+size_t sel = 0;      // the item the button acts on; a long press moves to the next one
+size_t listTop = 0;  // the first item shown in the list
+
+// Scrolls the list just enough to show the selected item.
+void keepSelVisible() {
+  if (entityCount == 0) {
+    sel = listTop = 0;
+    return;
+  }
+  if (sel >= entityCount) sel = 0;
+  if (sel < listTop) listTop = sel;
+  if (sel >= listTop + kListRows) listTop = sel + 1 - kListRows;
+  if (listTop + kListRows > entityCount) listTop = entityCount > kListRows ? entityCount - kListRows : 0;
+}
 
 // Unlocking needs a second press within kConfirmMs (docs/protocol.md "cmd").
 constexpr uint32_t kConfirmMs = 5000;
@@ -195,7 +214,6 @@ int touchReg(uint8_t reg);
 
 // Touch: polled every kTouchPollMs; a gesture is classified when the finger lifts.
 constexpr uint32_t kTouchPollMs = 15;
-constexpr int kControlTop = 178;  // taps below this line act on the selected control
 bool touchOk = false;
 bool touchDown = false;
 int touchStartX = 0, touchStartY = 0, touchLastX = 0, touchLastY = 0;
@@ -348,7 +366,15 @@ void requestToggle(const char* source) {
   JsonDocument doc;
   doc["t"] = "cmd";
   doc["eid"] = e.eid;
-  doc["op"] = "toggle";
+  if (e.kind == vw::Kind::Lock) {
+    // Say what the screen showed instead of "toggle", so a stale state can never
+    // turn a press into an unlock: unlock only a lock shown as locked (and only
+    // after the second press above); anything else, unknown included, locks.
+    doc["op"] = "set";
+    doc["on"] = !(e.known && e.on);
+  } else {
+    doc["op"] = "toggle";
+  }
   sendTracked(doc, true);
   cmdUi = CmdUi::Sending;
   dirty = true;
@@ -650,98 +676,91 @@ void drawWrapped(const char* text, int x, int y, int maxW, int lineH, int maxLin
 void renderVenture() {
   screen.fillSprite(kBlack);
   screen.setTextDatum(TL_DATUM);
+  screen.setFreeFont(&FreeSansBold12pt7b);
   char buf[48];
 
-  // 1. Clock.
-  screen.setFreeFont(&FreeSansBold24pt7b);
+  // 1. Time, and a count when there is more than one notification.
   screen.setTextColor(kWhite, kBlack);
   if (timeKnown) {
     formatClock(nowEpoch(), buf, sizeof(buf));
   } else {
     strlcpy(buf, "--:--", sizeof(buf));
   }
-  screen.setTextDatum(TC_DATUM);
-  screen.drawString(buf, 120, 2);
-  screen.setTextDatum(TL_DATUM);
-
-  // 2. Link status: a shape and words, never color alone.
-  screen.setFreeFont(&FreeSansBold12pt7b);
-  if (connected) {
-    screen.fillCircle(14, 62, 8, kWhite);
-    screen.setTextColor(kWhite, kBlack);
-    screen.drawString(phoneHello ? "Phone linked" : "Phone found", 30, 52);
-  } else {
-    screen.drawCircle(14, 62, 8, kYellow);
-    screen.drawCircle(14, 62, 7, kYellow);
-    screen.setTextColor(kYellow, kBlack);
-    if (lastSyncEpoch >= 0) {
-      char t[8];
-      formatClock(lastSyncEpoch, t, sizeof(t));
-      snprintf(buf, sizeof(buf), "Offline %s", t);  // "No phone. Last 20:21" doesn't fit
-      screen.drawString(buf, 30, 52);
-    } else {
-      screen.drawString("No phone", 30, 52);
-    }
+  screen.drawString(buf, 4, 4);
+  if (notifCount > 1) {
+    snprintf(buf, sizeof(buf), "%u new", static_cast<unsigned>(notifCount));
+    screen.setTextDatum(TR_DATUM);
+    screen.drawString(buf, 236, 4);
+    screen.setTextDatum(TL_DATUM);
   }
-  screen.drawFastHLine(0, 82, 240, kGrey);
 
-  // 3. Newest notification.
+  // 2. Newest notification: its title on one line.
   if (notifCount > 0) {
-    const Notif& n = notifs[0];
-    screen.setFreeFont(&FreeSansBold18pt7b);
     screen.setTextColor(kYellow, kBlack);
-    drawWrapped(n.title, 4, 88, 232, 34, 1);
-    screen.setFreeFont(&FreeSansBold12pt7b);
-    screen.setTextColor(kWhite, kBlack);
-    drawWrapped(n.body, 4, 124, 232, 26, 2);
+    drawWrapped(notifs[0].title[0] ? notifs[0].title : notifs[0].body, 4, 31, 232, 26, 1);
   } else {
-    screen.setFreeFont(&FreeSansBold12pt7b);
-    screen.setTextColor(kWhite, kBlack);
-    screen.drawString("No notifications", 4, 110);
+    drawWrapped("No notifications", 4, 31, 232, 26, 1);
   }
-  screen.drawFastHLine(0, 178, 240, kGrey);
+  screen.drawFastHLine(0, kListTop - 2, 240, kGrey);
 
-  // 4. Selected item: name and "2/3", then its state with a filled (on/locked) or hollow circle.
-  screen.setFreeFont(&FreeSansBold12pt7b);
-  screen.setTextColor(kWhite, kBlack);
+  // 3. The list: name, then state with a filled (on/locked) or hollow circle.
   if (entityCount == 0) {
-    screen.drawString("Nothing chosen", 4, 196);
-  } else {
-    if (sel >= entityCount) sel = 0;
-    const Entity& e = entities[sel];
-    if (entityCount > 1) {
-      snprintf(buf, sizeof(buf), "%u/%u", static_cast<unsigned>(sel + 1), static_cast<unsigned>(entityCount));
-      screen.setTextDatum(TR_DATUM);
-      screen.drawString(buf, 236, 182);
-      screen.setTextDatum(TL_DATUM);
-      drawWrapped(e.name, 4, 182, 184, 26, 1);
-    } else {
-      drawWrapped(e.name, 4, 182, 232, 26, 1);
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString("Nothing chosen", 4, kListTop + 8);
+    screen.drawString("Pick in the app", 4, kListTop + 36);
+  }
+  keepSelVisible();
+  for (size_t row = 0; row < kListRows && listTop + row < entityCount; row++) {
+    const size_t i = listTop + row;
+    const Entity& e = entities[i];
+    const int y = kListTop + static_cast<int>(row) * kRowH;
+    const bool selected = i == sel && entityCount > 1;
+    if (selected) {  // a frame, not color alone
+      screen.drawRect(0, y, 240, kRowH, kYellow);
+      screen.drawRect(1, y + 1, 238, kRowH - 2, kYellow);
+      screen.drawRect(2, y + 2, 236, kRowH - 4, kYellow);
+    } else if (row > 0) {
+      screen.drawFastHLine(0, y, 240, kGrey);
     }
-    screen.setFreeFont(&FreeSansBold18pt7b);
-    const bool confirming = confirmIdx == static_cast<int>(sel) && millis() <= confirmUntil;
+    screen.setTextColor(kWhite, kBlack);
+    drawWrapped(e.name, 10, y + 6, 196, 26, 1);
+
+    const bool mine = i == sel;
+    const bool confirming = mine && confirmIdx == static_cast<int>(i) && millis() <= confirmUntil;
+    bool plain = false;
     if (confirming) {
-      screen.setTextColor(kYellow, kBlack);
-      snprintf(buf, sizeof(buf), "Press again");
-    } else if (cmdUi == CmdUi::NotSent) {
-      screen.setTextColor(kYellow, kBlack);
-      snprintf(buf, sizeof(buf), strcmp(cmdErr, "not_allowed") == 0 ? "Unlock off" : "Not sent");
-    } else if (cmdUi == CmdUi::Sending) {
-      snprintf(buf, sizeof(buf), "Sending...");
+      strlcpy(buf, "Press again", sizeof(buf));
+    } else if (mine && cmdUi == CmdUi::NotSent) {
+      strlcpy(buf, strcmp(cmdErr, "not_allowed") == 0 ? "Unlock off" : "Not sent", sizeof(buf));
+    } else if (mine && cmdUi == CmdUi::Sending) {
+      strlcpy(buf, "Sending...", sizeof(buf));
     } else {
       vw::stateLabel(e.kind, e.known, e.on, e.bri, e.st[0] ? e.st : nullptr, buf, sizeof(buf));
+      plain = e.known;
     }
-    if (e.known && cmdUi == CmdUi::None && !confirming) {
+    const int sy = y + 32;
+    if (plain) {
       if (e.on) {
-        screen.fillCircle(16, 223, 11, kYellow);
+        screen.fillCircle(20, sy + 9, 8, kYellow);
       } else {
-        screen.drawCircle(16, 223, 11, kWhite);
-        screen.drawCircle(16, 223, 10, kWhite);
+        screen.drawCircle(20, sy + 9, 8, kWhite);
+        screen.drawCircle(20, sy + 9, 7, kWhite);
       }
-      screen.drawString(buf, 36, 206);
+      screen.setTextColor(e.on ? kYellow : kWhite, kBlack);
+      screen.drawString(buf, 36, sy);
     } else {
-      screen.drawString(buf, 4, 206);
+      screen.setTextColor(kYellow, kBlack);
+      screen.drawString(buf, 10, sy);
     }
+  }
+
+  // 4. Arrows when more items are above or below (swipe to scroll).
+  if (listTop > 0) {
+    screen.fillTriangle(222, kListTop + 22, 236, kListTop + 22, 229, kListTop + 10, kWhite);
+  }
+  if (listTop + kListRows < entityCount) {
+    const int b = kListTop + static_cast<int>(kListRows) * kRowH;
+    screen.fillTriangle(222, b - 22, 236, b - 22, 229, b - 10, kWhite);
   }
 
   screen.pushSprite(0, 0);
@@ -787,28 +806,16 @@ void renderClock() {
     screen.drawString(buf, 120, 112);
   }
 
-  // Phone link: a shape and words, never color alone.
   screen.setTextDatum(TL_DATUM);
   screen.setFreeFont(&FreeSansBold12pt7b);
-  if (connected && phoneHello) {
-    screen.fillCircle(14, 170, 8, kWhite);
-    screen.setTextColor(kWhite, kBlack);
-    screen.drawString("Phone linked", 30, 160);
-  } else {
-    screen.drawCircle(14, 170, 8, kYellow);
-    screen.drawCircle(14, 170, 7, kYellow);
-    screen.setTextColor(kYellow, kBlack);
-    screen.drawString("No phone", 30, 160);
-  }
-
   if (unseenNotification && notifCount > 0) {
     char line[160];
     snprintf(line, sizeof(line), "New: %s", notifs[0].title);
     screen.setTextColor(kYellow, kBlack);
-    drawWrapped(line, 4, 200, 232, 26, 1);
+    drawWrapped(line, 4, 166, 232, 30, 2);
   } else {
     screen.setTextColor(kWhite, kBlack);
-    screen.drawString("Tap for more", 4, 200);  // or a double press, or a swipe
+    screen.drawString("Tap for more", 4, 196);  // or a double press, or a swipe
   }
   screen.pushSprite(0, 0);
   dirty = false;
@@ -875,6 +882,38 @@ void printStatus() {
                 batteryPercent(), touchOk);
 }
 
+// Serial "D [epoch tz_min]": feeds sample messages through handleMessage() as if
+// the phone had sent them, so the screens can be checked and screenshotted
+// without a Bluetooth link. Ids from 60000 up; nothing is sent back unconnected.
+void loadDemo(const char* args) {
+  static uint16_t demoId = 60000;
+  long long epoch = 0;
+  int tz = 0;
+  char msg[300];
+  auto feed = [&](const char* json) {
+    const int n = snprintf(msg, sizeof(msg), json, demoId++);
+    handleMessage(msg, static_cast<size_t>(n));
+  };
+  if (sscanf(args, "%lld %d", &epoch, &tz) >= 1) {
+    snprintf(msg, sizeof(msg), "{\"t\":\"time\",\"id\":%u,\"epoch\":%lld,\"tz_offset_min\":%d}", demoId++, epoch, tz);
+    handleMessage(msg, strlen(msg));
+  }
+  feed("{\"t\":\"entities\",\"id\":%u,\"items\":["
+       "{\"eid\":\"light.kitchen\",\"name\":\"Kitchen\",\"kind\":\"light\",\"dim\":true},"
+       "{\"eid\":\"light.bedroom\",\"name\":\"Bedroom\",\"kind\":\"light\",\"dim\":true},"
+       "{\"eid\":\"lock.front_door\",\"name\":\"Front Door\",\"kind\":\"lock\",\"dim\":false},"
+       "{\"eid\":\"switch.coffee_maker\",\"name\":\"Coffee Maker\",\"kind\":\"switch\",\"dim\":false},"
+       "{\"eid\":\"light.porch\",\"name\":\"Porch\",\"kind\":\"light\",\"dim\":false}]}");
+  feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"light.kitchen\",\"on\":true,\"bri\":40}");
+  feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"light.bedroom\",\"on\":false}");
+  feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"lock.front_door\",\"on\":true,\"st\":\"locked\"}");
+  feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"switch.coffee_maker\",\"on\":false}");
+  feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"light.porch\",\"on\":true}");
+  feed("{\"t\":\"notify\",\"id\":%u,\"title\":\"Washer\",\"body\":\"Cycle finished\",\"prio\":0,\"tag\":\"washer\"}");
+  feed("{\"t\":\"notify\",\"id\":%u,\"title\":\"Front door opened\",\"body\":\"Someone opened the front door\",\"prio\":0,\"tag\":\"door\"}");
+  Serial.println("EV demo loaded");
+}
+
 void handleSerial() {
   while (Serial.available()) {
     const char c = static_cast<char>(Serial.read());
@@ -894,6 +933,8 @@ void handleSerial() {
       onButtonPress("serial");  // like one side-button press
     } else if (serialLine == "n") {
       onLongPress("serial");  // like a long press
+    } else if (serialLine.startsWith("D")) {
+      loadDemo(serialLine.c_str() + 1);
     } else if (serialLine == "r") {
       Serial.printf("EV touch chip 0x%02X vendor 0x%02X mode %d points %d\n", touchReg(0xA3), touchReg(0xA8),
                     touchReg(0xA4), touchReg(0x02));
@@ -902,14 +943,15 @@ void handleSerial() {
     } else if (serialLine == "v") {
       onGesture(vw::Gesture::SwipeDown, 120, 100, "serial");
     } else if (serialLine == "p") {
-      onGesture(vw::Gesture::Tap, 120, 210, "serial");  // tap the control
+      onGesture(vw::Gesture::Tap, 120, kListTop + static_cast<int>(sel - listTop) * kRowH + kRowH / 2,
+                "serial");  // tap the selected row
     } else if (serialLine == "w") {
       onGesture(vw::Gesture::SwipeLeft, 200, 120, "serial");
     } else if (serialLine == "d") {
       onButtonPress("serial");  // like a double press
       onButtonPress("serial");
     } else if (serialLine == "h") {
-      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (next item), r = touch chip registers, u/v = swipe up/down, p = tap control, w = swipe sideways, d = double press, s = screenshot, i = status");
+      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (next item), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, w = swipe sideways, d = double press, s = screenshot, i = status");
     }
     serialLine = "";
   }
@@ -988,7 +1030,16 @@ void onGesture(vw::Gesture g, int x, int y, const char* source) {
     selectItem(1, "swipe up");
   } else if (g == vw::Gesture::SwipeDown) {
     selectItem(-1, "swipe down");
-  } else if (g == vw::Gesture::Tap && y >= kControlTop) {
+  } else if (g == vw::Gesture::Tap && y >= kListTop) {
+    // Tap a row: select it, then toggle it (a locked lock still asks first).
+    const size_t i = listTop + static_cast<size_t>((y - kListTop) / kRowH);
+    if (i >= entityCount) return;
+    if (i != sel) {
+      sel = i;
+      confirmIdx = -1;
+      cmdUi = CmdUi::None;
+      dirty = true;
+    }
     requestToggle(source);
   }
 }

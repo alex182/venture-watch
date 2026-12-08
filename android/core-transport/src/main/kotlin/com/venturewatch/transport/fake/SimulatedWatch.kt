@@ -180,7 +180,8 @@ class SimulatedWatch(
             }
         }
         _state.update { it.copy(confirmUnlock = null) }
-        command(Command(0, eid, CommandOp.Toggle))
+        // Locks say what the screen showed (as the firmware does): never a toggle that could unlock.
+        command(if (isLock) Command(0, eid, CommandOp.Set, on = !locked) else Command(0, eid, CommandOp.Toggle))
     }
 
     /** [up]: next 10% step up, else down; down from 10% turns the light off. */

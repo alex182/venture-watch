@@ -52,7 +52,7 @@ class WatchCommandHandlerTest {
     )
 
     @Test
-    fun lockToggleDependsOnTheCurrentState() = runTest {
+    fun lockToggleOnlyEverLocks() = runTest {
         val h = handler()
         haStates += mapOf(
             "lock.fav_front" to "locked",
@@ -68,10 +68,14 @@ class WatchCommandHandlerTest {
         h.handle(toggle(5, "lock.fav_shed"))
         runCurrent()
         assertEquals(
-            setOf("unlock lock.fav_front", "lock lock.fav_back", "lock lock.fav_garage"),
+            setOf("lock lock.fav_back", "lock lock.fav_garage"),
             lights.calls.toSet()
         )
-        assertEquals(setOf("1:ok", "2:ok", "3:ok", "4:${Ack.ERR_BUSY}", "5:${Ack.ERR_FAILED}"), acks.toSet())
+        // A locked lock is never unlocked by toggle: the watch must send set on:false.
+        assertEquals(
+            setOf("1:${Ack.ERR_BAD_FIELD}", "2:ok", "3:ok", "4:${Ack.ERR_BUSY}", "5:${Ack.ERR_FAILED}"),
+            acks.toSet()
+        )
     }
 
     @Test
@@ -88,7 +92,7 @@ class WatchCommandHandlerTest {
         assertEquals(listOf("lock lock.fav_front"), lights.calls)
         assertEquals(
             setOf(
-                "1:${Ack.ERR_NOT_ALLOWED}",
+                "1:${Ack.ERR_BAD_FIELD}",
                 "2:${Ack.ERR_NOT_ALLOWED}",
                 "3:ok",
                 "4:${Ack.ERR_BAD_FIELD}",

@@ -91,19 +91,21 @@ class WatchCommandHandler(
     }
 
     /**
-     * Locks: `toggle` unlocks a locked lock and locks anything else (unlocked, open, jammed);
-     * `set` with `on:true` locks and `on:false` unlocks. Never coalesced. While the lock is
+     * Locks: `set` with `on:true` locks and `on:false` unlocks. `toggle` only ever locks: on a
+     * locked lock it is refused (`bad_field`), so a watch showing a stale state can't unlock
+     * the door by mistake; unlocking must say so (`set` `on:false`). Never coalesced. While the lock is
      * moving the answer is `busy`. Unlocking can be turned off on the phone (`not_allowed`).
      */
     private suspend fun handleLock(cmd: Command) {
         val current = stateOf(cmd.eid)
         val unlock: Boolean? = when (cmd.op) {
-            CommandOp.Toggle -> current?.isLocked
+            CommandOp.Toggle -> false
             CommandOp.Set -> cmd.on?.not()
         }
         val problem = when {
             !isFavorite(cmd.eid) -> Ack.ERR_UNKNOWN_ENTITY
             cmd.op == CommandOp.Set && (cmd.on == null || cmd.bri != null) -> Ack.ERR_BAD_FIELD
+            cmd.op == CommandOp.Toggle && current?.isLocked == true -> Ack.ERR_BAD_FIELD
             !haConnected() -> Ack.ERR_HA_OFFLINE
             current == null || !current.isAvailable -> Ack.ERR_FAILED
             current?.state == "locking" || current?.state == "unlocking" -> Ack.ERR_BUSY

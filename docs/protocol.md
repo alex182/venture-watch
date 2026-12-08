@@ -152,7 +152,7 @@ The current state reported by Home Assistant. `bri` is brightness in percent and
 {"t":"cmd","id":5,"eid":"light.kitchen","op":"set","on":false}
 ```
 
-- `toggle`: flip on/off. For a lock, `toggle` unlocks a locked lock and locks anything else (unlocked, open, jammed). While a lock is `locking` or `unlocking`, the phone answers `busy`.
+- `toggle`: flip on/off. For a lock, `toggle` only ever locks: on a locked lock the phone answers `bad_field`. A watch MUST send locks an explicit `set` that matches what its screen showed: `on:false` (unlock) only for a lock shown as locked, after the confirmation below, and `on:true` (lock) otherwise, including when the state is unknown. Then a stale state on the watch can't unlock the door. While a lock is `locking` or `unlocking`, the phone answers `busy`.
 - **Unlocking needs a confirmation on the watch.** When the selected lock is locked, the first press MUST only show "Press again" and send nothing. Only a second press within 5 s sends the `cmd`. Locking takes one press. The phone can refuse unlocking from the watch entirely (a user setting), and then answers `not_allowed`.
 - `set` for a lock: `on:true` locks and `on:false` unlocks; `bri` is `bad_field`. For a switch: `on` only; `bri` is `bad_field`.
 - `set` for a light: needs at least one of `on` and `bri`. `bri` 1–100 turns the light on at that brightness, and `bri: 0` turns it off. `on:false` turns the light off even if `bri` is also given. `on:true` alone turns it on at its last brightness.

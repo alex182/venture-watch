@@ -178,6 +178,7 @@ void test_kinds_and_state_labels() {
   TEST_ASSERT_TRUE(vw::pressNeedsConfirm(Kind::Lock, true, true));
   TEST_ASSERT_FALSE(vw::pressNeedsConfirm(Kind::Lock, true, false));
   TEST_ASSERT_FALSE(vw::pressNeedsConfirm(Kind::Switch, true, true));
+  TEST_ASSERT_FALSE(vw::pressNeedsConfirm(Kind::Lock, false, false));  // unknown: the press locks, no confirm
 }
 
 void test_gestures() {
