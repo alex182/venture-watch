@@ -11,6 +11,8 @@ x-dev-common: &dev-common
       USER_UID: ${HOST_UID:-1000}
       USER_GID: ${HOST_GID:-1000}
   image: venture-watch-dev:latest
+  # tini as PID 1 reaps exited emulator/qemu processes (sleep infinity doesn't).
+  init: true
   volumes:
     - ..:/workspace
     - gradle-cache:/home/dev/.gradle

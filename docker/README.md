@@ -63,7 +63,7 @@ The watch appears through its stable path `/dev/serial/by-id/usb-1a86_USB_Single
 
 ## Viewing the emulator screen
 
-There's no VNC sidecar yet. For now, take screenshots from inside the container with `adb exec-out screencap -p > shot.png`. T3 will decide on live viewing (scrcpy over adb or noVNC).
+Run `scripts/emu-screenshot.sh > shot.png` from the host. There's no live view (VNC/scrcpy) yet; add one if screenshots stop being enough.
 
 ## Caches
 
