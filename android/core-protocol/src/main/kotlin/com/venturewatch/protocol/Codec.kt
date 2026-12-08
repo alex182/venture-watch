@@ -63,7 +63,12 @@ object MessageCodec {
 
         is Command -> when {
             msg.bri != null && msg.bri !in 0..100 -> "bri out of range"
-            msg.op == CommandOp.Set && msg.on == null && msg.bri == null -> "set needs on or bri"
+
+            msg.op == CommandOp.Set && msg.on == null && msg.bri == null && msg.color == null ->
+                "set needs on, bri or color"
+
+            msg.color != null && msg.color !in Command.COLORS -> "unknown color"
+
             else -> null
         }
 

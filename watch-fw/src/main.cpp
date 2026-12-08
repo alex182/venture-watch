@@ -145,6 +145,7 @@ struct Entity {
   vw::Kind kind;
   char st[12];  // locks: locked, unlocked, jammed, ... ("" when not sent)
   bool dim;
+  bool ct, rgb;  // lights: warm/cool white, full color (docs/protocol.md "entities")
   bool known;  // a state has arrived
   bool on;
   int bri;     // -1 when not sent
@@ -211,7 +212,17 @@ int lastDrawnMinute = -1;
 
 // Two screens: a big clock (the default) and the Venture screen with the newest
 // notification and the first light. A double press of the side button switches.
-enum class Screen { Clock, Venture };
+enum class Screen { Clock, Venture, Light };
+
+// Light detail screen (a long press on a light): the light and what is waiting to be
+// sent. Brightness taps only change the target; it is sent kBriSendDelayMs after
+// the last tap, so a run of taps becomes one command.
+constexpr uint32_t kBriSendDelayMs = 400;
+char detailEid[64] = "";
+int detailBri = -1;  // the target while waiting to send, else -1
+uint32_t detailBriDue = 0;
+const char* detailColor = nullptr;  // a color waiting for the 300 ms command gap
+bool touchLongFired = false;
 Screen currentScreen = Screen::Clock;
 bool unseenNotification = false;  // arrived since the Venture screen was last shown
 
@@ -223,6 +234,9 @@ bool pressPending = false;
 uint32_t firstPressAt = 0;
 void onButtonPress(const char* source);
 void onLongPress(const char* source);
+void onDetailTap(int x, int y);
+void onTouchLongPress(int x, int y, const char* source);
+void renderVenture();
 void onGesture(vw::Gesture g, int x, int y, const char* source);
 int touchReg(uint8_t reg);
 
@@ -492,12 +506,22 @@ const char* apply(const char* t, JsonDocument& doc) {
       strlcpy(e.eid, item["eid"], sizeof(e.eid));
       toAscii(item["name"], e.name, sizeof(e.name));
       e.dim = item["dim"];
+      e.ct = item["ct"] | false;
+      e.rgb = item["rgb"] | false;
       e.known = false;
       e.on = false;
       e.bri = -1;
     }
     if (sel >= entityCount) sel = 0;
     confirmIdx = -1;
+    if (currentScreen == Screen::Light) {
+      Entity* still = findEntity(detailEid);
+      if (still) {
+        sel = static_cast<size_t>(still - entities);
+      } else {
+        currentScreen = Screen::Venture;  // the light was removed on the phone
+      }
+    }
     dirty = true;
     return nullptr;
   }
@@ -915,9 +939,117 @@ void renderClock() {
   dirty = false;
 }
 
+// A swatch: its fill, and a letter in black or white for contrast (never color alone).
+struct Swatch {
+  const char* name;
+  uint16_t fill;
+  const char* letter;
+  uint16_t ink;
+};
+const Swatch kSwatches[] = {
+    {"warm", 0xFD4B, "W", TFT_BLACK}, {"cool", TFT_WHITE, "C", TFT_BLACK}, {"red", TFT_RED, "R", TFT_BLACK},
+    {"green", TFT_GREEN, "G", TFT_BLACK}, {"blue", TFT_BLUE, "B", TFT_WHITE},
+};
+
+// Light screen: back + name, brightness with - and +, a power button, color swatches.
+void renderLight() {
+  screen.fillSprite(kBlack);
+  screen.setTextDatum(TL_DATUM);
+  Entity* e = findEntity(detailEid);
+  if (!e) {
+    currentScreen = Screen::Venture;
+    renderVenture();
+    return;
+  }
+  char buf[32];
+
+  // Header: a back arrow and the name.
+  screen.fillTriangle(6, 22, 20, 10, 20, 34, kWhite);
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextColor(kWhite, kBlack);
+  drawWrapped(e->name, 30, 10, 206, 26, 1);
+  screen.drawFastHLine(0, vw::kDetailHeaderH, 240, kGrey);
+
+  // Brightness: "40%" (yellow while waiting to send), - and + boxes.
+  const int midY = (vw::kDetailBriTop + vw::kDetailBriBottom) / 2;
+  const bool waiting = detailBri >= 0;
+  if (waiting) {
+    snprintf(buf, sizeof(buf), "%d%%", detailBri);
+  } else if (!e->known) {
+    strlcpy(buf, "?", sizeof(buf));
+  } else if (!e->on) {
+    strlcpy(buf, "Off", sizeof(buf));
+  } else if (e->bri >= 0) {
+    snprintf(buf, sizeof(buf), "%d%%", e->bri);
+  } else {
+    strlcpy(buf, "On", sizeof(buf));
+  }
+  screen.setFreeFont(&FreeSansBold24pt7b);
+  screen.setTextColor(waiting ? kYellow : kWhite, kBlack);
+  screen.setTextDatum(MC_DATUM);
+  screen.drawString(buf, 120, midY);
+  screen.setTextDatum(TL_DATUM);
+  if (e->dim) {
+    const int top = vw::kDetailBriTop + 4, h = vw::kDetailBriBottom - vw::kDetailBriTop - 8;
+    const int w = vw::kDetailBriBoxW - 8;
+    for (int k = 0; k < 2; k++) {
+      screen.drawRoundRect(4 + k, top + k, w - 2 * k, h - 2 * k, 10, kWhite);
+      screen.drawRoundRect(240 - 4 - w + k, top + k, w - 2 * k, h - 2 * k, 10, kWhite);
+    }
+    const int lx = 4 + w / 2, rx = 240 - 4 - w / 2;
+    screen.fillRect(lx - 16, midY - 3, 32, 6, kWhite);  // minus
+    screen.fillRect(rx - 16, midY - 3, 32, 6, kWhite);  // plus
+    screen.fillRect(rx - 3, midY - 16, 6, 32, kWhite);
+  }
+
+  // Power button: what a tap will do, or what is happening.
+  const char* swatches[5];
+  const size_t n = vw::colorSwatches(e->ct, e->rgb, swatches, 5);
+  const int powerBottom = n > 0 ? vw::kDetailSwatchTop - 4 : 236;
+  const int ph = powerBottom - vw::kDetailPowerTop;
+  screen.drawRoundRect(4, vw::kDetailPowerTop, 232, ph, 12, kWhite);
+  screen.drawRoundRect(5, vw::kDetailPowerTop + 1, 230, ph - 2, 11, kWhite);
+  const char* label;
+  uint16_t ink = kWhite;
+  if (cmdUi == CmdUi::Sending) {
+    label = "Sending...";
+    ink = kYellow;
+  } else if (cmdUi == CmdUi::NotSent) {
+    label = "Not sent";
+    ink = kYellow;
+  } else if (e->known && e->on) {
+    label = "Turn off";
+  } else {
+    label = "Turn on";
+  }
+  screen.setFreeFont(&FreeSansBold18pt7b);
+  screen.setTextColor(ink, kBlack);
+  screen.setTextDatum(MC_DATUM);
+  screen.drawString(label, 120, vw::kDetailPowerTop + ph / 2);
+
+  // Swatches, equal widths, each with its letter.
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  for (size_t i = 0; i < n; i++) {
+    const Swatch* sw = &kSwatches[0];
+    for (const Swatch& k : kSwatches) {
+      if (strcmp(k.name, swatches[i]) == 0) sw = &k;
+    }
+    const int x0 = static_cast<int>(i * 240 / n), x1 = static_cast<int>((i + 1) * 240 / n);
+    screen.fillRoundRect(x0 + 3, vw::kDetailSwatchTop, x1 - x0 - 6, 236 - vw::kDetailSwatchTop, 8, sw->fill);
+    screen.drawRoundRect(x0 + 3, vw::kDetailSwatchTop, x1 - x0 - 6, 236 - vw::kDetailSwatchTop, 8, kWhite);
+    screen.setTextColor(sw->ink, sw->fill);
+    screen.drawString(sw->letter, (x0 + x1) / 2, (vw::kDetailSwatchTop + 236) / 2);
+  }
+  screen.setTextDatum(TL_DATUM);
+  screen.pushSprite(0, 0);
+  dirty = false;
+}
+
 void render() {
   if (currentScreen == Screen::Clock) {
     renderClock();
+  } else if (currentScreen == Screen::Light) {
+    renderLight();
   } else {
     renderVenture();
   }
@@ -993,7 +1125,7 @@ void loadDemo(const char* args) {
     handleMessage(msg, strlen(msg));
   }
   feed("{\"t\":\"entities\",\"id\":%u,\"items\":["
-       "{\"eid\":\"light.kitchen\",\"name\":\"Kitchen\",\"kind\":\"light\",\"dim\":true},"
+       "{\"eid\":\"light.kitchen\",\"name\":\"Kitchen\",\"kind\":\"light\",\"dim\":true,\"ct\":true,\"rgb\":true},"
        "{\"eid\":\"light.bedroom\",\"name\":\"Bedroom\",\"kind\":\"light\",\"dim\":true},"
        "{\"eid\":\"lock.front_door\",\"name\":\"Front Door\",\"kind\":\"lock\",\"dim\":false},"
        "{\"eid\":\"switch.coffee_maker\",\"name\":\"Coffee Maker\",\"kind\":\"switch\",\"dim\":false},"
@@ -1034,6 +1166,15 @@ void handleSerial() {
     } else if (serialLine == "r") {
       Serial.printf("EV touch chip 0x%02X vendor 0x%02X mode %d points %d\n", touchReg(0xA3), touchReg(0xA8),
                     touchReg(0xA4), touchReg(0x02));
+    } else if (serialLine.startsWith("T ") || serialLine.startsWith("H ")) {
+      int x = 0, y = 0;
+      if (sscanf(serialLine.c_str() + 2, "%d %d", &x, &y) == 2) {
+        if (serialLine[0] == 'T') {
+          onGesture(vw::Gesture::Tap, x, y, "serial");
+        } else {
+          onTouchLongPress(x, y, "serial");
+        }
+      }
     } else if (serialLine == "u") {
       onGesture(vw::Gesture::SwipeUp, 120, 200, "serial");
     } else if (serialLine == "v") {
@@ -1047,14 +1188,17 @@ void handleSerial() {
       onButtonPress("serial");  // like a double press
       onButtonPress("serial");
     } else if (serialLine == "h") {
-      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (next item), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, w = swipe sideways, d = double press, s = screenshot, i = status");
+      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (next item), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, T x y = tap at, H x y = long touch at, w = swipe sideways, d = double press, s = screenshot, i = status");
     }
     serialLine = "";
   }
 }
 
 void switchScreen(const char* why) {
-  currentScreen = currentScreen == Screen::Clock ? Screen::Venture : Screen::Clock;
+  // From the light screen, anything that switches goes back to the list.
+  currentScreen = currentScreen == Screen::Clock ? Screen::Venture
+                  : currentScreen == Screen::Light ? Screen::Venture
+                                                   : Screen::Clock;
   if (currentScreen == Screen::Venture) unseenNotification = false;
   Serial.printf("EV %s: %s screen\n", why, currentScreen == Screen::Clock ? "clock" : "venture");
   dirty = true;
@@ -1103,6 +1247,10 @@ void onLongPress(const char* source) {
     switchScreen("long press");
     return;
   }
+  if (currentScreen == Screen::Light) {
+    switchScreen("long press");  // back to the list
+    return;
+  }
   char how[32];
   snprintf(how, sizeof(how), "long press (%s)", source);
   selectItem(1, how);
@@ -1118,6 +1266,14 @@ void onGesture(vw::Gesture g, int x, int y, const char* source) {
   const bool sideways = g == vw::Gesture::SwipeLeft || g == vw::Gesture::SwipeRight;
   if (currentScreen == Screen::Clock) {
     if (g == vw::Gesture::Tap || sideways) switchScreen(vw::gestureName(g));
+    return;
+  }
+  if (currentScreen == Screen::Light) {
+    if (sideways) {
+      switchScreen(vw::gestureName(g));
+    } else if (g == vw::Gesture::Tap) {
+      onDetailTap(x, y);
+    }
     return;
   }
   if (sideways) {
@@ -1137,6 +1293,109 @@ void onGesture(vw::Gesture g, int x, int y, const char* source) {
       dirty = true;
     }
     requestToggle(source);
+  }
+}
+
+// Sends `cmd set` for the light on the detail screen: bri (0 turns it off) or a color.
+void sendLightSet(const Entity& e, int bri, const char* color) {
+  if (!connected || !phoneHello) {
+    cmdUi = CmdUi::NotSent;
+    strlcpy(cmdErr, "no phone", sizeof(cmdErr));
+    dirty = true;
+    return;
+  }
+  lastCmdAt = millis();
+  JsonDocument doc;
+  doc["t"] = "cmd";
+  doc["eid"] = e.eid;
+  doc["op"] = "set";
+  if (color) {
+    doc["color"] = color;
+  } else if (bri <= 0) {
+    doc["on"] = false;
+  } else {
+    doc["bri"] = bri;
+  }
+  sendTracked(doc, true);
+  cmdUi = CmdUi::Sending;
+  dirty = true;
+}
+
+// Sends what the detail screen is waiting on, once its time and the 300 ms gap allow.
+void runDetailTimer() {
+  if (currentScreen != Screen::Light) return;
+  Entity* e = findEntity(detailEid);
+  if (!e) return;
+  if (millis() - lastCmdAt < kCmdMinGapMs) return;
+  if (detailColor) {
+    Serial.printf("EV color %s for %s\n", detailColor, e->eid);
+    sendLightSet(*e, -1, detailColor);
+    detailColor = nullptr;
+  } else if (detailBri >= 0 && static_cast<int32_t>(millis() - detailBriDue) >= 0) {
+    Serial.printf("EV brightness %d%% for %s\n", detailBri, e->eid);
+    sendLightSet(*e, detailBri, nullptr);
+    detailBri = -1;
+  }
+}
+
+void openDetail(size_t i) {
+  sel = i;
+  strlcpy(detailEid, entities[i].eid, sizeof(detailEid));
+  detailBri = -1;
+  detailColor = nullptr;
+  confirmIdx = -1;
+  cmdUi = CmdUi::None;
+  currentScreen = Screen::Light;
+  Serial.printf("EV light screen: %s\n", detailEid);
+  dirty = true;
+}
+
+// A finger held still: on the list, a light opens its screen. Switches and locks have none.
+void onTouchLongPress(int x, int y, const char* source) {
+  Serial.printf("EV long touch (%s) at %d,%d\n", source, x, y);
+  pressPending = false;
+  if (currentScreen != Screen::Venture || y < kListTop) return;
+  const size_t i = listTop + static_cast<size_t>((y - kListTop) / kRowH);
+  if (i >= entityCount) return;
+  if (entities[i].kind != vw::Kind::Light) {
+    Serial.printf("EV %s has no detail screen\n", entities[i].eid);
+    return;
+  }
+  openDetail(i);
+}
+
+void onDetailTap(int x, int y) {
+  Entity* e = findEntity(detailEid);
+  if (!e) return;
+  const char* swatches[5];
+  const size_t n = vw::colorSwatches(e->ct, e->rgb, swatches, 5);
+  size_t sw = 0;
+  const vw::DetailHit hit = vw::detailHitTest(x, y, e->dim, n, &sw);
+  switch (hit) {
+    case vw::DetailHit::Back:
+      switchScreen("back");
+      break;
+    case vw::DetailHit::Dimmer:
+    case vw::DetailHit::Brighter: {
+      const int now = detailBri >= 0 ? detailBri : (e->known && e->on ? (e->bri >= 0 ? e->bri : 100) : 0);
+      detailBri = vw::stepBrightness(now, hit == vw::DetailHit::Brighter);
+      detailBriDue = millis() + kBriSendDelayMs;
+      cmdUi = CmdUi::None;
+      Serial.printf("EV %s: target %d%%\n", hit == vw::DetailHit::Brighter ? "brighter" : "dimmer", detailBri);
+      dirty = true;
+      break;
+    }
+    case vw::DetailHit::Power:
+      detailBri = -1;
+      requestToggle("light screen");
+      break;
+    case vw::DetailHit::Swatch:
+      detailBri = -1;
+      detailColor = swatches[sw];
+      Serial.printf("EV swatch %s\n", detailColor);
+      break;
+    default:
+      break;
   }
 }
 
@@ -1175,12 +1434,18 @@ void pollTouch() {
       touchStartX = x;
       touchStartY = y;
       touchStartAt = millis();
+      touchLongFired = false;
       Serial.printf("EV touch down at %d,%d\n", x, y);
     }
     touchLastX = x;
     touchLastY = y;
+    if (!touchLongFired && vw::isLongPress(x - touchStartX, y - touchStartY, millis() - touchStartAt)) {
+      touchLongFired = true;  // fires while the finger is still down; the lift then does nothing
+      onTouchLongPress(touchStartX, touchStartY, "touch");
+    }
   } else if (touchDown) {
     touchDown = false;
+    if (touchLongFired) return;
     const int dx = touchLastX - touchStartX, dy = touchLastY - touchStartY;
     const uint32_t ms = millis() - touchStartAt;
     Serial.printf("EV touch up: moved %d,%d in %u ms\n", dx, dy, static_cast<unsigned>(ms));
@@ -1286,6 +1551,7 @@ void loop() {
   pollButton();
   pollTouch();
   runButtonTimer();
+  runDetailTimer();
   runVibration();
 
   static uint32_t lastInfo = 0;

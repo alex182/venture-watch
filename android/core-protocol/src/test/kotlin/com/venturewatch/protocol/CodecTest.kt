@@ -79,6 +79,25 @@ class CodecTest {
     }
 
     @Test
+    fun colorWireFormatAndValidation() {
+        assertEquals(
+            """{"t":"cmd","id":9,"eid":"light.desk","op":"set","color":"warm"}""",
+            MessageCodec.encode(Command(9, "light.desk", CommandOp.Set, color = Command.COLOR_WARM)).decodeToString()
+        )
+        assertEquals(
+            """{"t":"entities","id":3,"items":[{"eid":"light.desk","name":"Desk","kind":"light","dim":true,"ct":true,"rgb":true}]}""",
+            MessageCodec.encode(
+                Entities(3, listOf(EntityInfo("light.desk", "Desk", dim = true, ct = true, rgb = true)))
+            )
+                .decodeToString()
+        )
+        val bad = MessageCodec.decode(
+            """{"t":"cmd","id":9,"eid":"light.desk","op":"set","color":"purple"}""".encodeToByteArray()
+        )
+        assertTrue(bad is DecodeResult.Error)
+    }
+
+    @Test
     fun lockWireFormat() {
         assertEquals(
             """{"t":"state","id":15,"eid":"lock.front_door","on":true,"st":"locked"}""",

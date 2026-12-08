@@ -31,6 +31,7 @@ class WatchCommandHandlerTest {
         override suspend fun setBrightnessPercent(entityId: String, percent: Int) = record("bri $entityId $percent")
         override suspend fun lock(entityId: String) = record("lock $entityId")
         override suspend fun unlock(entityId: String) = record("unlock $entityId")
+        override suspend fun setColor(entityId: String, color: String) = record("color $entityId $color")
     }
 
     private val lights = FakeLights()
@@ -38,8 +39,9 @@ class WatchCommandHandlerTest {
     private var online = true
     private var allowUnlock = true
     private val haStates = mutableMapOf<String, String>()
+    private val colorModes = mutableMapOf<String, List<String>>()
 
-    private fun entity(id: String, state: String) = EntityState(id, state, null, null, emptyList())
+    private fun entity(id: String, state: String) = EntityState(id, state, null, null, colorModes[id].orEmpty())
 
     private fun TestScope.handler() = WatchCommandHandler(
         backgroundScope,
@@ -50,6 +52,38 @@ class WatchCommandHandlerTest {
         stateOf = { id -> haStates[id]?.let { entity(id, it) } },
         allowUnlock = { allowUnlock }
     )
+
+    @Test
+    fun colorsNeedALightThatHasThem() = runTest {
+        val h = handler()
+        haStates +=
+            mapOf("light.fav_rgb" to "on", "light.fav_ct" to "off", "light.fav_plain" to "on", "switch.fav_fan" to "on")
+        colorModes +=
+            mapOf(
+                "light.fav_rgb" to listOf("hs"),
+                "light.fav_ct" to listOf("color_temp"),
+                "light.fav_plain" to listOf("brightness")
+            )
+        h.handle(Command(1, "light.fav_rgb", CommandOp.Set, color = Command.COLOR_RED))
+        h.handle(Command(2, "light.fav_ct", CommandOp.Set, color = Command.COLOR_WARM))
+        h.handle(Command(3, "light.fav_ct", CommandOp.Set, color = Command.COLOR_BLUE)) // no RGB
+        h.handle(Command(4, "light.fav_plain", CommandOp.Set, color = Command.COLOR_COOL))
+        h.handle(Command(5, "switch.fav_fan", CommandOp.Set, color = Command.COLOR_WARM))
+        h.handle(Command(6, "light.fav_rgb", CommandOp.Set, color = "purple"))
+        runCurrent()
+        assertEquals(setOf("color light.fav_rgb red", "color light.fav_ct warm"), lights.calls.toSet())
+        assertEquals(
+            setOf(
+                "1:ok",
+                "2:ok",
+                "3:${Ack.ERR_BAD_FIELD}",
+                "4:${Ack.ERR_BAD_FIELD}",
+                "5:${Ack.ERR_BAD_FIELD}",
+                "6:${Ack.ERR_BAD_FIELD}"
+            ),
+            acks.toSet()
+        )
+    }
 
     @Test
     fun lockToggleOnlyEverLocks() = runTest {

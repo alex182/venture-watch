@@ -12,6 +12,12 @@ A small test firmware for the **LilyGO T-Watch 2020 V3**. It speaks the BLE prot
   - **Single press:** sends `cmd toggle` for the selected item. It acts 0.5 s after the press, once it's clear that no second press is coming. If the item is a **locked lock**, the first press only shows "Press again" and sends nothing. A second single press within 5 s unlocks it. Locking takes one press. Serial `t` acts on the selected item at once, and serial `b` acts like one press.
   - **Long press** (about 1.5 s, the AXP202's long-press interrupt): on the clock screen, opens the Venture screen. On the Venture screen, selects the next item. Serial `n` does the same.
   - **Double press** (two presses within 0.5 s): switches between the clock screen and the Venture screen. Serial `d` does the same.
+- **Light screen:** hold a finger still on a light in the list for 0.6 s. It opens while your finger is still down. Switches and locks have no light screen.
+  - **Top:** a back arrow and the name. Tap there, swipe sideways, double-press or long-press the button to go back to the list.
+  - **Brightness** (dimmable lights): a big percentage between **-** and **+** boxes. Each tap is 10%. The target shows in yellow and is sent 0.4 s after the last tap, so a run of taps sends one command. 0% turns the light off.
+  - **Power:** a wide button that says what a tap will do ("Turn on", "Turn off"), or "Sending...".
+  - **Colours:** one swatch per colour the light can show, with a letter in each so colour isn't the only cue: W (warm white), C (cool white), R, G, B. Which swatches appear comes from the `ct` and `rgb` flags in `entities`.
+  - Serial: `H x y` is a long touch at x,y, and `T x y` is a tap at x,y. Rows on the list start at y 60 and are 60 px high.
 - **Touchscreen** (FT6336 at I2C 0x38 on its own bus, polled every 15 ms; a gesture counts when the finger lifts):
   - **Swipe up / swipe down** on the Venture screen: the next / previous item, wrapping around. Serial `u` and `v`.
   - **Tap the item** (the bottom part of the Venture screen, below the second line): the same as a single press, including "Press again" for a locked lock. Taps higher up do nothing. Serial `p` taps the selected item.

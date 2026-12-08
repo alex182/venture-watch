@@ -24,6 +24,18 @@ class WatchSyncMappingTest {
     }
 
     @Test
+    fun colorFlagsOnlyForLightsThatHaveThem() {
+        val rgb = WatchSync.entityInfo("light.a", e("light.a", "on", 255, listOf("color_temp", "hs")))
+        assertEquals(true to true, rgb.ct to rgb.rgb)
+        val ct = WatchSync.entityInfo("light.b", e("light.b", "on", 255, listOf("color_temp")))
+        assertEquals(true to null, ct.ct to ct.rgb)
+        val plain = WatchSync.entityInfo("light.c", e("light.c", "on", 255, listOf("brightness")))
+        assertEquals(null to null, plain.ct to plain.rgb) // omitted on the wire
+        val sw = WatchSync.entityInfo("switch.a", e("switch.a", "on", null, listOf("hs")))
+        assertEquals(null to null, sw.ct to sw.rgb)
+    }
+
+    @Test
     fun lockStates() {
         assertEquals(
             StateUpdate(0, "lock.a", on = true, st = "locked"),

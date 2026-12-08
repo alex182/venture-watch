@@ -44,7 +44,16 @@ data class Notify(
 data class NotifyClear(override val id: Int, val tag: String) : WatchMessage()
 
 @Serializable
-data class EntityInfo(val eid: String, val name: String, val kind: String = KIND_LIGHT, val dim: Boolean) {
+data class EntityInfo(
+    val eid: String,
+    val name: String,
+    val kind: String = KIND_LIGHT,
+    val dim: Boolean,
+    /** Lights only: `true` when it has warm/cool white (color temperature); omitted otherwise. */
+    val ct: Boolean? = null,
+    /** Lights only: `true` when it can show colors (red, green, blue); omitted otherwise. */
+    val rgb: Boolean? = null
+) {
     companion object {
         const val KIND_LIGHT = "light"
 
@@ -98,8 +107,21 @@ data class Command(
     val eid: String,
     val op: CommandOp,
     val on: Boolean? = null,
-    val bri: Int? = null
-) : WatchMessage()
+    val bri: Int? = null,
+    /** `set` for a light: one of [COLORS]; turns the light on in that color. */
+    val color: String? = null
+) : WatchMessage() {
+    companion object {
+        const val COLOR_WARM = "warm"
+        const val COLOR_COOL = "cool"
+        const val COLOR_RED = "red"
+        const val COLOR_GREEN = "green"
+        const val COLOR_BLUE = "blue"
+
+        /** Warm and cool need `ct` or `rgb`; red, green and blue need `rgb`. */
+        val COLORS = listOf(COLOR_WARM, COLOR_COOL, COLOR_RED, COLOR_GREEN, COLOR_BLUE)
+    }
+}
 
 @Serializable
 @SerialName("ack")

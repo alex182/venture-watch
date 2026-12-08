@@ -165,6 +165,7 @@ class WatchSync(
         override suspend fun setBrightnessPercent(entityId: String, percent: Int) = Unit
         override suspend fun lock(entityId: String) = Unit
         override suspend fun unlock(entityId: String) = Unit
+        override suspend fun setColor(entityId: String, color: String) = Unit
     }
 
     companion object {
@@ -181,7 +182,9 @@ class WatchSync(
                 eid = id,
                 name = state?.displayName ?: id.substringAfter('.'),
                 kind = kind,
-                dim = kind == EntityInfo.KIND_LIGHT && state?.isDimmable == true
+                dim = kind == EntityInfo.KIND_LIGHT && state?.isDimmable == true,
+                ct = (kind == EntityInfo.KIND_LIGHT && state?.supportsColorTemp == true).takeIf { it },
+                rgb = (kind == EntityInfo.KIND_LIGHT && state?.supportsRgb == true).takeIf { it }
             )
         }
 

@@ -196,6 +196,36 @@ void test_gestures() {
   TEST_ASSERT_EQUAL_STRING("swipe up", vw::gestureName(Gesture::SwipeUp));
 }
 
+void test_light_detail() {
+  using vw::DetailHit;
+  TEST_ASSERT_TRUE(vw::isLongPress(5, -3, 650));
+  TEST_ASSERT_FALSE(vw::isLongPress(5, -3, 300));
+  TEST_ASSERT_FALSE(vw::isLongPress(40, 0, 900));  // a slow swipe
+  size_t sw = 99;
+  TEST_ASSERT_TRUE(vw::detailHitTest(120, 10, true, 5, &sw) == DetailHit::Back);
+  TEST_ASSERT_TRUE(vw::detailHitTest(20, 80, true, 5, &sw) == DetailHit::Dimmer);
+  TEST_ASSERT_TRUE(vw::detailHitTest(220, 80, true, 5, &sw) == DetailHit::Brighter);
+  TEST_ASSERT_TRUE(vw::detailHitTest(220, 80, false, 5, &sw) == DetailHit::None);  // not dimmable
+  TEST_ASSERT_TRUE(vw::detailHitTest(120, 150, true, 5, &sw) == DetailHit::Power);
+  TEST_ASSERT_TRUE(vw::detailHitTest(239, 220, true, 5, &sw) == DetailHit::Swatch);
+  TEST_ASSERT_EQUAL(4, sw);
+  TEST_ASSERT_TRUE(vw::detailHitTest(0, 220, true, 2, &sw) == DetailHit::Swatch);
+  TEST_ASSERT_EQUAL(0, sw);
+  TEST_ASSERT_TRUE(vw::detailHitTest(120, 220, true, 0, &sw) == DetailHit::Power);  // no colors: power fills it
+  TEST_ASSERT_EQUAL(50, vw::stepBrightness(40, true));
+  TEST_ASSERT_EQUAL(50, vw::stepBrightness(45, true));
+  TEST_ASSERT_EQUAL(100, vw::stepBrightness(100, true));
+  TEST_ASSERT_EQUAL(40, vw::stepBrightness(45, false));
+  TEST_ASSERT_EQUAL(30, vw::stepBrightness(40, false));
+  TEST_ASSERT_EQUAL(0, vw::stepBrightness(10, false));
+  TEST_ASSERT_EQUAL(10, vw::stepBrightness(-1, true));
+  const char* c[5];
+  TEST_ASSERT_EQUAL(5, vw::colorSwatches(true, true, c, 5));
+  TEST_ASSERT_EQUAL(2, vw::colorSwatches(true, false, c, 5));
+  TEST_ASSERT_EQUAL_STRING("cool", c[1]);
+  TEST_ASSERT_EQUAL(0, vw::colorSwatches(false, false, c, 5));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_spec_example_encodes_byte_for_byte);
@@ -211,5 +241,6 @@ int main() {
   RUN_TEST(test_to_ascii_transliterates);
   RUN_TEST(test_kinds_and_state_labels);
   RUN_TEST(test_gestures);
+  RUN_TEST(test_light_detail);
   return UNITY_END();
 }

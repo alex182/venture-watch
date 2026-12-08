@@ -22,6 +22,7 @@ interface LightControl {
     suspend fun setBrightnessPercent(entityId: String, percent: Int)
     suspend fun lock(entityId: String)
     suspend fun unlock(entityId: String)
+    suspend fun setColor(entityId: String, color: String)
 }
 
 /**
@@ -61,7 +62,9 @@ class WatchCommandHandler(
         val problem = when {
             !isFavorite(cmd.eid) -> Ack.ERR_UNKNOWN_ENTITY
 
-            cmd.op == CommandOp.Set && cmd.on == null && cmd.bri == null -> Ack.ERR_BAD_FIELD
+            cmd.op == CommandOp.Set && cmd.on == null && cmd.bri == null && cmd.color == null -> Ack.ERR_BAD_FIELD
+
+            cmd.color?.let { !colorSupported(cmd.eid, it) } == true -> Ack.ERR_BAD_FIELD
 
             cmd.bri != null && cmd.bri !in 0..100 -> Ack.ERR_BAD_FIELD
 
@@ -74,10 +77,11 @@ class WatchCommandHandler(
         }
         if (problem != null) return finish(listOf(cmd), cmd, problem)
 
-        when (cmd.op) {
-            CommandOp.Toggle -> scope.launch { finish(listOf(cmd), cmd, call(cmd)) }
+        when {
+            // Toggles and colors go at once; only brightness/on-off sets are coalesced.
+            cmd.op == CommandOp.Toggle || cmd.color != null -> scope.launch { finish(listOf(cmd), cmd, call(cmd)) }
 
-            CommandOp.Set -> mutex.withLock {
+            else -> mutex.withLock {
                 val pending = pendingSets[cmd.eid]
                 if (pending != null) {
                     pending.latest = cmd
@@ -125,13 +129,32 @@ class WatchCommandHandler(
         finish(pending.waiting, pending.latest, call(pending.latest))
     }
 
+    /** Colors are for lights only: warm/cool need color temperature or RGB, the rest RGB. */
+    private suspend fun colorSupported(eid: String, color: String): Boolean {
+        if (eid.startsWith(SWITCH_PREFIX) || color !in Command.COLORS) return false
+        val e = stateOf(eid) ?: return false
+        return when (color) {
+            Command.COLOR_WARM, Command.COLOR_COOL -> e.supportsColorTemp || e.supportsRgb
+            else -> e.supportsRgb
+        }
+    }
+
     /** Returns null on success, else the ack error. */
     private suspend fun call(cmd: Command): String? = attempt {
         val bri = cmd.bri
+        val color = cmd.color
         when {
             cmd.op == CommandOp.Toggle -> lights.toggle(cmd.eid)
+
+            color != null -> {
+                lights.setColor(cmd.eid, color)
+                if (bri != null) lights.setBrightnessPercent(cmd.eid, bri)
+            }
+
             cmd.on == false -> lights.turnOff(cmd.eid)
+
             bri != null -> lights.setBrightnessPercent(cmd.eid, bri)
+
             else -> lights.turnOn(cmd.eid)
         }
     }

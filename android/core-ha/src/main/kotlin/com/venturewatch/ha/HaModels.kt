@@ -32,9 +32,17 @@ data class EntityState(
     /** Any color mode other than on/off implies brightness control. */
     val isDimmable: Boolean get() = supportedColorModes.any { it != "onoff" && it != "unknown" }
 
+    /** Warm and cool white by color temperature. */
+    val supportsColorTemp: Boolean get() = "color_temp" in supportedColorModes
+
+    /** Any full-color mode. */
+    val supportsRgb: Boolean get() = supportedColorModes.any { it in RGB_MODES }
+
     val displayName: String get() = friendlyName ?: entityId
 
     companion object {
+        private val RGB_MODES = setOf("hs", "rgb", "rgbw", "rgbww", "xy")
+
         fun fromJson(obj: JsonObject): EntityState? {
             val id = obj["entity_id"].string() ?: return null
             val attrs = obj["attributes"] as? JsonObject ?: JsonObject(emptyMap())

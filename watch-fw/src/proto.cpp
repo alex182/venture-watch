@@ -175,4 +175,40 @@ const char* gestureName(Gesture g) {
   }
 }
 
+DetailHit detailHitTest(int x, int y, bool dim, size_t swatchCount, size_t* swatch) {
+  if (y < kDetailHeaderH) return DetailHit::Back;
+  if (y >= kDetailBriTop && y < kDetailBriBottom) {
+    if (!dim) return DetailHit::None;
+    if (x < kDetailBriBoxW) return DetailHit::Dimmer;
+    if (x >= 240 - kDetailBriBoxW) return DetailHit::Brighter;
+    return DetailHit::None;
+  }
+  const int powerBottom = swatchCount > 0 ? kDetailSwatchTop - 4 : 240;
+  if (y >= kDetailPowerTop && y < powerBottom) return DetailHit::Power;
+  if (swatchCount > 0 && y >= kDetailSwatchTop) {
+    size_t i = static_cast<size_t>(x < 0 ? 0 : x) * swatchCount / 240;
+    if (i >= swatchCount) i = swatchCount - 1;
+    if (swatch) *swatch = i;
+    return DetailHit::Swatch;
+  }
+  return DetailHit::None;
+}
+
+int stepBrightness(int current, bool up) {
+  if (current < 0) current = 0;
+  if (up) return current >= 100 ? 100 : (current / 10 + 1) * 10;
+  if (current <= 10) return 0;
+  return ((current - 1) / 10) * 10;
+}
+
+size_t colorSwatches(bool ct, bool rgb, const char** out, size_t max) {
+  static const char* const kAll[] = {"warm", "cool", "red", "green", "blue"};
+  size_t n = 0;
+  for (size_t i = 0; i < 5 && n < max; i++) {
+    const bool white = i < 2;
+    if (white ? (ct || rgb) : rgb) out[n++] = kAll[i];
+  }
+  return n;
+}
+
 }  // namespace vw

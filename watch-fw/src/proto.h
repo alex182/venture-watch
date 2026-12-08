@@ -107,6 +107,28 @@ constexpr uint32_t kTapMaxMs = 700;
 constexpr int kSwipeMinPx = 40;  // real swipes down from mid-screen measured 48-53 px
 constexpr uint32_t kSwipeMaxMs = 1000;
 Gesture classifyGesture(int dx, int dy, uint32_t durationMs);
+// A finger held still for kLongPressMs is a long press; it fires while still down.
+constexpr uint32_t kLongPressMs = 600;
+inline bool isLongPress(int dx, int dy, uint32_t heldMs) {
+  return (dx < 0 ? -dx : dx) <= kTapMaxMovePx && (dy < 0 ? -dy : dy) <= kTapMaxMovePx && heldMs >= kLongPressMs;
+}
+
+// Light detail screen (240x240): header (back), brightness -/+, power, color swatches.
+constexpr int kDetailHeaderH = 44;
+constexpr int kDetailBriTop = 48, kDetailBriBottom = 120, kDetailBriBoxW = 72;
+constexpr int kDetailPowerTop = 124;
+constexpr int kDetailSwatchTop = 184;
+enum class DetailHit { None, Back, Dimmer, Brighter, Power, Swatch };
+// Which control is at (x, y); *swatch gets the swatch index for DetailHit::Swatch.
+DetailHit detailHitTest(int x, int y, bool dim, size_t swatchCount, size_t* swatch);
+
+// 10% steps; down from 10% or less is 0 (off).
+int stepBrightness(int current, bool up);
+
+// The colors a light offers, in docs/protocol.md "cmd" names: warm and cool with
+// color temperature or RGB, red, green and blue with RGB. Returns how many.
+size_t colorSwatches(bool ct, bool rgb, const char** out, size_t max);
+
 const char* gestureName(Gesture g);
 
 }  // namespace vw
