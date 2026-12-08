@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
+import com.venturewatch.companion.bridge.BridgeSettings
+import com.venturewatch.companion.bridge.BridgeStatus
 import com.venturewatch.companion.data.AndroidKeystoreKey
 import com.venturewatch.companion.data.EncryptedSecretStore
 import com.venturewatch.companion.data.FavoritesRepository
@@ -12,6 +14,7 @@ import com.venturewatch.companion.data.SettingsRepository
 import com.venturewatch.companion.data.WatchSettingsRepository
 import com.venturewatch.companion.ha.HaConnectionManager
 import com.venturewatch.companion.ha.LightsRepository
+import com.venturewatch.companion.ha.connectionWanted
 import com.venturewatch.companion.ui.settings.ApiChecker
 import com.venturewatch.companion.watch.WatchManager
 import com.venturewatch.companion.watch.WatchSync
@@ -25,6 +28,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.OkHttpClient
 
 private val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -47,7 +51,7 @@ class AppContainer(context: Context) {
 
     val apiChecker = ApiChecker { url, token -> haRestClient.checkApi(url, token) }
 
-    /** Lives as long as the process. T11 hands ownership of the connection to BridgeService. */
+    /** Lives as long as the process. Connections are kept up only while wanted (see [connectionWanted]). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val haClient = HaWebSocketClient(httpClient, appScope)
@@ -56,7 +60,19 @@ class AppContainer(context: Context) {
 
     val lightsRepository = LightsRepository(haClient, appScope)
 
-    val haConnectionManager = HaConnectionManager(settingsRepository, haClient, appScope)
+    /** True while an activity of the app is started (on screen). Set by MainActivity. */
+    val uiVisible = MutableStateFlow(false)
+
+    val bridgeStatus = BridgeStatus()
+
+    val bridgeSettings = BridgeSettings(app.settingsStore)
+
+    val haConnectionManager = HaConnectionManager(
+        settingsRepository,
+        haClient,
+        appScope,
+        wanted = connectionWanted(uiVisible, bridgeStatus.running)
+    )
 
     val watchSettings = WatchSettingsRepository(app.settingsStore, allowVirtual = BuildConfig.DEBUG)
 
@@ -80,7 +96,13 @@ class AppContainer(context: Context) {
         defaultKind = watchSettings.default
     )
 
-    val watchSync = WatchSync(appScope, watchManager, favoritesRepository.favorites, lightsRepository.lights)
+    val watchSync = WatchSync(
+        appScope,
+        watchManager,
+        favoritesRepository.favorites,
+        lightsRepository.lights,
+        status = bridgeStatus
+    )
 
     fun start() {
         lightsRepository.start()

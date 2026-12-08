@@ -70,9 +70,9 @@ import com.venturewatch.companion.R
 import com.venturewatch.companion.VentureApplication
 import com.venturewatch.companion.ui.components.BigButton
 import com.venturewatch.companion.ui.components.highVisibilityFocus
+import com.venturewatch.companion.ui.home.HomeRoute
 import com.venturewatch.companion.ui.lights.LightsScreen
 import com.venturewatch.companion.ui.lights.LightsViewModel
-import com.venturewatch.companion.ui.screens.HomeScreen
 import com.venturewatch.companion.ui.screens.LogScreen
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
@@ -140,7 +140,10 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                 .padding(padding)
                 .fillMaxSize()
         ) {
-            composable(Destination.Home.route) { HomeScreen(onOpenSettings = { go(Destination.Settings) }) }
+            composable(Destination.Home.route) {
+                val container = (LocalContext.current.applicationContext as VentureApplication).container
+                HomeRoute(container, onOpenSettings = { go(Destination.Settings) })
+            }
             composable(Destination.Lights.route) {
                 val container = (LocalContext.current.applicationContext as VentureApplication).container
                 val vm: LightsViewModel = viewModel {

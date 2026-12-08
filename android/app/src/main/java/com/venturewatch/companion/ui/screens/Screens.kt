@@ -17,39 +17,7 @@ import com.venturewatch.companion.ui.components.StatusCard
 import com.venturewatch.companion.ui.components.StatusTone
 
 // Placeholder screens for T4. Later tickets fill them in, keeping the same
-// accessible building blocks (ScreenColumn, StatusCard, BigButton).
-
-@Composable
-fun HomeScreen(onOpenSettings: () -> Unit) {
-    ScreenColumn(title = stringResource(R.string.nav_home)) {
-        StatusCard(
-            label = stringResource(R.string.status_ha),
-            value = stringResource(R.string.status_not_connected),
-            icon = Icons.Outlined.CloudOff,
-            tone = StatusTone.Warning
-        )
-        StatusCard(
-            label = stringResource(R.string.status_watch),
-            value = stringResource(R.string.status_not_connected),
-            icon = Icons.Outlined.WatchOff,
-            tone = StatusTone.Warning
-        )
-        StatusCard(
-            label = stringResource(R.string.status_last_notification),
-            value = stringResource(R.string.status_none_yet),
-            icon = Icons.Outlined.NotificationsNone,
-            tone = StatusTone.Neutral
-        )
-        StatusCard(
-            label = stringResource(R.string.status_last_command),
-            value = stringResource(R.string.status_none_yet),
-            icon = Icons.Outlined.TouchApp,
-            tone = StatusTone.Neutral
-        )
-        BodyText(stringResource(R.string.home_intro))
-        BigButton(stringResource(R.string.open_settings), onOpenSettings, icon = Icons.Outlined.Settings)
-    }
-}
+// accessible building blocks (ScreenColumn, StatusCard, BigButton). Home moved to ui/home (T11).
 
 @Composable
 fun LogScreen() {

@@ -10,6 +10,7 @@
             android:permission="android.permission.DUMP">
             <intent-filter>
                 <action android:name="com.venturewatch.companion.DEBUG_CONFIGURE" />
+                <action android:name="com.venturewatch.companion.DEBUG_TEST_NOTIFY" />
             </intent-filter>
         </receiver>
     </application>

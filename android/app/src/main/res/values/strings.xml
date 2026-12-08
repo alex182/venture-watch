@@ -152,4 +152,34 @@
     <string name="ble_signal_strong">Strong</string>
     <string name="ble_signal_medium">Medium</string>
     <string name="ble_signal_weak">Weak</string>
+
+    <!-- Home tab and bridge service (T11) -->
+    <string name="ha_state_connected">Connected</string>
+    <string name="home_ha_not_set_up">Not set up. Add your Home Assistant in Settings.</string>
+    <string name="home_watch_not_chosen">No watch chosen. Choose one in the Watch tab.</string>
+    <string name="home_bridge_label">Keep the watch connected</string>
+    <string name="home_bridge_on">On. Home Assistant and your watch stay connected when the app is closed. Stop it here or from its notification.</string>
+    <string name="home_bridge_off">Off. Turn on to keep Home Assistant and your watch connected when the app is closed.</string>
+    <string name="home_boot_label">Start when the phone starts</string>
+    <string name="home_boot_detail">Turns the connection on after the phone restarts.</string>
+    <string name="home_permission_label">Permission needed</string>
+    <string name="home_permission_denied">To keep the watch connected, allow Nearby devices for this app. Notifications let you see and stop the connection.</string>
+    <string name="home_local_network_label">Local network</string>
+    <string name="home_local_network_missing">Android needs your permission before the app can reach Home Assistant on your home network.</string>
+    <string name="home_local_network_allow">Allow local network</string>
+    <string name="home_battery_label">Battery saving</string>
+    <string name="home_battery_explain">Android may stop the connection to save battery, and then notifications don\'t reach your watch. Allow the app to run in the background to keep it connected.</string>
+    <string name="home_battery_allow">Allow running in the background</string>
+    <string name="home_last_notification">%1$s, at %2$s</string>
+    <string name="home_last_command">%1$s %2$s at %3$s. %4$s</string>
+    <string name="home_command_toggle">Turn on or off:</string>
+    <string name="home_command_set">Change:</string>
+    <string name="home_command_done">Sent to Home Assistant.</string>
+    <string name="home_command_busy">Not done: the app can\'t handle watch buttons yet.</string>
+    <string name="home_command_failed">Not done (%1$s).</string>
+    <string name="bridge_channel_name">Watch connection</string>
+    <string name="bridge_channel_description">Shows while the app keeps Home Assistant and your watch connected. Silent.</string>
+    <string name="bridge_notification_title">Venture Watch is connected</string>
+    <string name="bridge_notification_text">Home Assistant: %1$s\nWatch: %2$s</string>
+    <string name="bridge_stop">Stop</string>
 </resources>

@@ -19,4 +19,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { VentureTheme { VentureApp() } }
     }
+
+    // Keeps Home Assistant connected while the app is on screen (connectionWanted).
+    override fun onStart() {
+        super.onStart()
+        (application as VentureApplication).container.uiVisible.value = true
+    }
+
+    override fun onStop() {
+        (application as VentureApplication).container.uiVisible.value = false
+        super.onStop()
+    }
 }

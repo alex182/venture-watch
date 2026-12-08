@@ -1,6 +1,9 @@
 package com.venturewatch.companion.watch
 
 import android.util.Log
+import com.venturewatch.companion.bridge.BridgeStatus
+import com.venturewatch.companion.bridge.LastCommand
+import com.venturewatch.companion.bridge.LastNotification
 import com.venturewatch.companion.data.FavoritesRepository
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.ha.EntityState
@@ -21,6 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -35,7 +39,8 @@ class WatchSync(
     private val favorites: Flow<List<String>>,
     private val lights: Flow<Map<String, EntityState>>,
     private val clockMs: () -> Long = System::currentTimeMillis,
-    private val tzOffsetMin: (Long) -> Int = { TimeZone.getDefault().getOffset(it) / 60_000 }
+    private val tzOffsetMin: (Long) -> Int = { TimeZone.getDefault().getOffset(it) / 60_000 },
+    private val status: BridgeStatus? = null
 ) {
     fun start() {
         scope.launch {
@@ -48,6 +53,12 @@ class WatchSync(
                     } ?: ""}"
                 )
                 watch.respond(msg, ok = false, err = Ack.ERR_BUSY)
+                if (msg is Command) {
+                    val name = lights.first()[msg.eid]?.displayName ?: msg.eid
+                    status?.commandHandled(
+                        LastCommand(name, msg.op.name, ok = false, error = Ack.ERR_BUSY, atMs = clockMs())
+                    )
+                }
             }
         }
         scope.launch {
@@ -91,8 +102,8 @@ class WatchSync(
     }
 
     /** Debug: a notification long enough to need several frames at any MTU. */
-    suspend fun sendTestNotification(): SendResult = watch.send(
-        Notify(
+    suspend fun sendTestNotification(): SendResult {
+        val notify = Notify(
             0,
             title = "Test from the phone",
             body = "This is a test notification from Venture Watch. It is long on purpose, so it has to be " +
@@ -101,7 +112,10 @@ class WatchSync(
             tag = "test",
             ts = clockMs() / 1000
         )
-    )
+        return watch.send(notify).also { result ->
+            if (result == SendResult.Ok) status?.notificationForwarded(LastNotification(notify.title, clockMs()))
+        }
+    }
 
     companion object {
         private const val TAG = "VentureWatchSync"

@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
  */
 class DebugConfigureReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_TEST_NOTIFY) return sendTestNotification(context)
         val url = intent.getStringExtra("url") ?: return
         val allowHttp = intent.getBooleanExtra("allow_http", false)
         val file = File(context.getExternalFilesDir(null), TOKEN_FILE)
@@ -37,7 +38,25 @@ class DebugConfigureReceiver : BroadcastReceiver() {
         }
     }
 
+    /** Sends the Watch tab's test notification, for checking the bridge in the background (T11). */
+    private fun sendTestNotification(context: Context) {
+        val container = (context.applicationContext as VentureApplication).container
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try {
+                Log.i(
+                    TAG,
+                    "test notification: ${container.watchSync.sendTestNotification()}, " +
+                        "ha=${container.haClient.state.value}, watch=${container.watchManager.state.value}"
+                )
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
     companion object {
+        const val ACTION_TEST_NOTIFY = "com.venturewatch.companion.DEBUG_TEST_NOTIFY"
         const val TOKEN_FILE = "ha-token.txt"
         private const val TAG = "VentureDebug"
     }
