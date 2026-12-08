@@ -150,8 +150,9 @@ The current state reported by Home Assistant. `bri` is brightness in percent and
 ```
 
 - `toggle`: flip on/off.
-- `set`: needs at least one of `on` and `bri`. `bri` 1–100 turns the light on at that brightness, and `bri: 0` turns it off.
-- The phone acks once it has validated the command and passed it to Home Assistant (`ok:true`), or with `ok:false` and an error (see below). The result shows up later as a `state` message. The watch SHOULD send at most one `cmd` per light every 300 ms. The phone also debounces.
+- `set`: needs at least one of `on` and `bri`. `bri` 1–100 turns the light on at that brightness, and `bri: 0` turns it off. `on:false` turns the light off even if `bri` is also given. `on:true` alone turns it on at its last brightness.
+- The phone acks when Home Assistant has accepted the service call (`ok:true`), or with `ok:false` and an error (see below). The result shows up later as a `state` message. The watch SHOULD send at most one `cmd` per light every 300 ms.
+- The phone also debounces. The first `set` for a light opens a 250 ms window. Later `set`s for that light within the window replace it, and only the last one is sent to Home Assistant. Every command in the window gets the ack of that call. The window doesn't restart, so even a steady stream reaches Home Assistant every 250 ms.
 
 ### `ack`
 

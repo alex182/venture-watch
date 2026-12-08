@@ -1,5 +1,6 @@
 package com.venturewatch.companion.ha
 
+import com.venturewatch.companion.watch.LightControl
 import com.venturewatch.ha.Brightness
 import com.venturewatch.ha.EntityState
 import com.venturewatch.ha.HaConnectionState
@@ -20,7 +21,7 @@ import kotlinx.serialization.json.put
  * `state_changed` events after that. The UI and the watch only ever show this state
  * (no optimistic updates). Shared by the Lights screen (T7) and the watch pipeline (T13).
  */
-class LightsRepository(private val client: HaWebSocketClient, private val scope: CoroutineScope) {
+class LightsRepository(private val client: HaWebSocketClient, private val scope: CoroutineScope) : LightControl {
     private val _lights = MutableStateFlow<Map<String, EntityState>>(emptyMap())
     val lights: StateFlow<Map<String, EntityState>> = _lights.asStateFlow()
 
@@ -48,12 +49,17 @@ class LightsRepository(private val client: HaWebSocketClient, private val scope:
         }
     }
 
-    suspend fun toggle(entityId: String) = client.callService("light", "toggle", target = ServiceTarget(entityId))
+    override suspend fun toggle(entityId: String) =
+        client.callService("light", "toggle", target = ServiceTarget(entityId))
 
-    suspend fun turnOff(entityId: String) = client.callService("light", "turn_off", target = ServiceTarget(entityId))
+    override suspend fun turnOn(entityId: String) =
+        client.callService("light", "turn_on", target = ServiceTarget(entityId))
+
+    override suspend fun turnOff(entityId: String) =
+        client.callService("light", "turn_off", target = ServiceTarget(entityId))
 
     /** HA's `brightness_pct` 0 also turns the light off. */
-    suspend fun setBrightnessPercent(entityId: String, percent: Int) = client.callService(
+    override suspend fun setBrightnessPercent(entityId: String, percent: Int) = client.callService(
         "light",
         "turn_on",
         buildJsonObject { put("brightness_pct", percent.coerceIn(0, 100)) },

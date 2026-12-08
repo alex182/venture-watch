@@ -49,6 +49,8 @@ In debug builds, `adb shell am broadcast -a com.venturewatch.companion.DEBUG_TES
 
 **Notifications (T12).** Home Assistant sends a watch notification by firing the `venture_watch_notify` event, usually through the `notify_watch` script. The `clear_watch_notification` script removes one by tag. [docs/ha-setup.md](docs/ha-setup.md) covers the scripts, an example automation and the event fields. While the watch isn't connected, notifications wait in a queue saved on the phone. The queue holds up to 20, and each waits for the time set in **Settings → Watch notifications** (30 minutes by default). They're sent oldest first when the watch is ready again. A newer notification with the same tag replaces an older one. The same Settings section can also show them as phone notifications (off by default).
 
+**Light control (T13).** `WatchCommandHandler` turns the watch's `cmd` messages into Home Assistant calls. `toggle` calls `light.toggle`. `set` calls `light.turn_off`, `light.turn_on` with `brightness_pct`, or plain `light.turn_on`. Brightness `set`s are coalesced per light in a 250 ms window. A light that isn't a favorite is acked `unknown_entity`, and an offline Home Assistant gives `ha_offline`. The watch shows the result only once HA's `state_changed` comes back as a `state` message. On the emulator, a change made in Home Assistant reached the Virtual Watch in about 0.2 s.
+
 Versions: AGP 9.5.3 (built-in Kotlin, so no `kotlin-android` plugin), Kotlin 2.5.0, Compose BOM 2026.12.00, compileSdk 37.2 (Compose 1.13 needs 37.1 or later), minSdk 26.
 
 ## Emulator

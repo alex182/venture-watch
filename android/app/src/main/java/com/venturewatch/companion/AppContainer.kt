@@ -23,6 +23,7 @@ import com.venturewatch.companion.notify.PhoneNotifications
 import com.venturewatch.companion.ui.settings.ApiChecker
 import com.venturewatch.companion.watch.WatchManager
 import com.venturewatch.companion.watch.WatchSync
+import com.venturewatch.ha.HaConnectionState
 import com.venturewatch.ha.HaRestClient
 import com.venturewatch.ha.HaWebSocketClient
 import com.venturewatch.transport.WatchLinkState
@@ -125,7 +126,9 @@ class AppContainer(context: Context) {
         favoritesRepository.favorites,
         lightsRepository.lights,
         status = bridgeStatus,
-        onReady = { notificationForwarder.onWatchReady() }
+        onReady = { notificationForwarder.onWatchReady() },
+        lightControl = lightsRepository,
+        haConnected = { haClient.state.value == HaConnectionState.Connected }
     )
 
     fun start() {

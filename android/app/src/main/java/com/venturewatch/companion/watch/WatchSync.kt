@@ -31,7 +31,8 @@ import kotlinx.coroutines.launch
 /**
  * Keeps the watch in step with the phone (docs/protocol.md §6): on every connect it sends
  * time, the favorites list and their states; after that, list changes and HA state changes.
- * T12 adds the notification queue and T13 the command handling.
+ * After the sync it runs [onReady] (T12 notification queue). Commands from the watch go to
+ * [WatchCommandHandler] (T13); their results come back as `state` through the same sync.
  */
 class WatchSync(
     private val scope: CoroutineScope,
@@ -42,24 +43,32 @@ class WatchSync(
     private val tzOffsetMin: (Long) -> Int = { TimeZone.getDefault().getOffset(it) / 60_000 },
     private val status: BridgeStatus? = null,
     /** Called after each connect, once time, favorites and states are sent (§6 steps 5-7). */
-    private val onReady: suspend () -> Unit = {}
+    private val onReady: suspend () -> Unit = {},
+    lightControl: LightControl? = null,
+    haConnected: () -> Boolean = { false }
 ) {
+    private val commands = WatchCommandHandler(
+        scope,
+        lights = lightControl ?: NoLights,
+        isFavorite = { it in favorites.first() },
+        haConnected = { lightControl != null && haConnected() },
+        respond = { cmd, ok, err -> watch.respond(cmd, ok, err) },
+        onResult = { cmd, ok, err ->
+            Log.i(TAG, "cmd ${cmd.op} ${cmd.eid}: ${if (ok) "ok" else err}")
+            val name = lights.first()[cmd.eid]?.displayName ?: cmd.eid
+            status?.commandHandled(LastCommand(name, cmd.op.name, ok, err, clockMs()))
+        }
+    )
+
     fun start() {
         scope.launch {
-            // Commands are handled in T13; until then answer "busy" so the watch is not left waiting.
             watch.incoming.collect { msg ->
-                Log.i(
-                    TAG,
-                    "from watch: ${msg::class.simpleName} ${(msg as? Command)?.let {
-                        "${it.op} ${it.eid}"
-                    } ?: ""}"
-                )
-                watch.respond(msg, ok = false, err = Ack.ERR_BUSY)
                 if (msg is Command) {
-                    val name = lights.first()[msg.eid]?.displayName ?: msg.eid
-                    status?.commandHandled(
-                        LastCommand(name, msg.op.name, ok = false, error = Ack.ERR_BUSY, atMs = clockMs())
-                    )
+                    Log.i(TAG, "from watch: cmd ${msg.op} ${msg.eid} on=${msg.on} bri=${msg.bri}")
+                    commands.handle(msg)
+                } else {
+                    Log.i(TAG, "from watch: unexpected ${msg::class.simpleName}")
+                    watch.respond(msg, ok = false, err = Ack.ERR_UNKNOWN_TYPE)
                 }
             }
         }
@@ -92,6 +101,7 @@ class WatchSync(
             for (id in favIds) {
                 val update = stateOf(id, all[id] ?: continue)
                 if (sentStates[id] != update) {
+                    Log.i(TAG, "state to watch: $id on=${update.on} bri=${update.bri}")
                     watch.send(update)
                     sentStates[id] = update
                 }
@@ -122,6 +132,13 @@ class WatchSync(
         return watch.send(notify).also { result ->
             if (result == SendResult.Ok) status?.notificationForwarded(LastNotification(notify.title, clockMs()))
         }
+    }
+
+    private object NoLights : LightControl {
+        override suspend fun toggle(entityId: String) = Unit
+        override suspend fun turnOn(entityId: String) = Unit
+        override suspend fun turnOff(entityId: String) = Unit
+        override suspend fun setBrightnessPercent(entityId: String, percent: Int) = Unit
     }
 
     companion object {
