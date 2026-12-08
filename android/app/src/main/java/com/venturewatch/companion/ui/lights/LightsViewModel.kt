@@ -32,6 +32,17 @@ data class LightUi(
     val isSwitch: Boolean = false
 )
 
+/**
+ * Search: every word of [query] must appear in the name or the entity id (case ignored), so
+ * "front lock" finds lock.front_door and "kit" finds Kitchen. A blank query matches nothing.
+ */
+fun LightUi.matches(query: String): Boolean {
+    val words = query.lowercase().split(' ', '_', '.').filter { it.isNotBlank() }
+    if (words.isEmpty()) return false
+    val haystack = "${name.lowercase()} ${entityId.lowercase().replace('_', ' ')}"
+    return words.all { it in haystack }
+}
+
 sealed interface LightsMessage {
     data class CommandFailed(val lightName: String) : LightsMessage
 

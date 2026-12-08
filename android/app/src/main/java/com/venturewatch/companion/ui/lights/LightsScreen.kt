@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Card
@@ -40,8 +42,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -51,10 +56,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -66,6 +73,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.venturewatch.companion.R
@@ -126,6 +134,8 @@ fun LightsContent(state: LightsUiState, actions: LightsActions) {
         }
     }
     val favoritesById = state.favorites.associateBy { it.entityId }
+    var query by rememberSaveable { mutableStateOf("") }
+    var showAll by rememberSaveable { mutableStateOf(false) }
     val connected = state.connection == HaConnectionState.Connected
 
     LazyColumn(
@@ -161,6 +171,37 @@ fun LightsContent(state: LightsUiState, actions: LightsActions) {
             item(key = "message") { MessageCard(msg, actions.dismissMessage) }
         }
         item(key = "intro") { BodyText(stringResource(R.string.lights_intro, MAX_FAVORITES)) }
+        item(key = "search") { SearchField(query, onChange = { query = it }) }
+        if (query.isNotBlank()) {
+            // Searching: only the matches, favorites first, each with its "Show on watch" box.
+            val found = state.favorites.filter { it.matches(query) }.map { it to true } +
+                state.others.filter { it.matches(query) }.map { it to false }
+            item(key = "search-count") {
+                val text = if (found.isEmpty()) {
+                    stringResource(R.string.lights_search_none, query.trim())
+                } else {
+                    pluralStringResource(R.plurals.lights_search_count, found.size, found.size)
+                }
+                Text(
+                    text,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics {
+                        heading()
+                        liveRegion = LiveRegionMode.Polite
+                    }
+                )
+            }
+            items(found, key = { "found:" + it.first.entityId }) { (light, isFavorite) ->
+                LightCard(
+                    light = light,
+                    isFavorite = isFavorite,
+                    watchFull = state.watchFull,
+                    enabled = connected,
+                    actions = actions
+                )
+            }
+            return@LazyColumn
+        }
         item(key = "watch-heading") {
             SectionHeading(stringResource(R.string.lights_section_watch, state.favorites.size, MAX_FAVORITES))
         }
@@ -206,16 +247,79 @@ fun LightsContent(state: LightsUiState, actions: LightsActions) {
         if (state.others.isEmpty() && state.favorites.isEmpty() && connected) {
             item(key = "none") { BodyText(stringResource(R.string.lights_none_in_ha)) }
         }
-        items(state.others, key = { it.entityId }) { light ->
-            LightCard(
-                light = light,
-                isFavorite = false,
-                watchFull = state.watchFull,
-                enabled = connected,
-                actions = actions
-            )
+        if (state.others.isNotEmpty() && !showAll) {
+            // No long list to scroll: search for one, or ask for all of them.
+            item(key = "other-hint") { BodyText(stringResource(R.string.lights_search_hint, state.others.size)) }
+            item(key = "show-all") {
+                WideOutlinedButton(stringResource(R.string.lights_show_all, state.others.size)) { showAll = true }
+            }
+        }
+        if (showAll) {
+            items(state.others, key = { it.entityId }) { light ->
+                LightCard(
+                    light = light,
+                    isFavorite = false,
+                    watchFull = state.watchFull,
+                    enabled = connected,
+                    actions = actions
+                )
+            }
+            if (state.others.isNotEmpty()) {
+                item(key = "hide-all") {
+                    WideOutlinedButton(stringResource(R.string.lights_hide_all)) { showAll = false }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun SearchField(query: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onChange,
+        label = { Text(stringResource(R.string.lights_search_label)) },
+        placeholder = { Text(stringResource(R.string.lights_search_placeholder)) },
+        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+        trailingIcon = if (query.isEmpty()) {
+            null
+        } else {
+            {
+                IconButton(onClick = { onChange("") }, modifier = Modifier.size(MinTouchTarget)) {
+                    Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.lights_search_clear))
+                }
+            }
+        },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = VentureColors.Focus,
+            unfocusedBorderColor = VentureColors.Outline,
+            focusedLabelColor = VentureColors.Focus,
+            unfocusedLabelColor = VentureColors.OnSurfaceVariant,
+            focusedPlaceholderColor = VentureColors.OnSurfaceVariant,
+            unfocusedPlaceholderColor = VentureColors.OnSurfaceVariant,
+            focusedLeadingIconColor = VentureColors.OnSurfaceVariant,
+            unfocusedLeadingIconColor = VentureColors.OnSurfaceVariant,
+            cursorColor = VentureColors.Focus
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinTouchTarget)
+            .highVisibilityFocus(cornerRadius = 4.dp)
+    )
+}
+
+@Composable
+private fun WideOutlinedButton(text: String, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinTouchTarget)
+            .highVisibilityFocus(cornerRadius = 28.dp)
+    ) { Text(text, style = MaterialTheme.typography.labelLarge) }
 }
 
 @Composable

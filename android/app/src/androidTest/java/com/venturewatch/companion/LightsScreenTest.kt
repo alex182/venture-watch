@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.venturewatch.companion.data.FavoritesRepository.Companion.MAX_FAVORITES
@@ -72,6 +74,35 @@ class LightsScreenTest {
 
     private fun scrollTo(matcher: SemanticsMatcher) = rule.onNode(hasScrollAction()).performScrollToNode(matcher)
 
+    private fun searchFor(text: String) {
+        rule.onNode(hasSetTextAction()).performTextInput(text)
+    }
+
+    @Test
+    fun othersAreFoundBySearchNotListed() {
+        val front = LightUi(
+            "lock.front_door", "Front Door", known = true, available = true, isOn = true,
+            dimmable = false, percent = null, isLock = true, lockState = "locked"
+        )
+        show(state(others = listOf(bedroom, front)))
+        // Not listed until searched for (or "Show all").
+        rule.onNodeWithText("Bedroom").assertDoesNotExist()
+        scrollTo(hasText("Show all 2"))
+        rule.onNode(hasSetTextAction()).assertHeightIsAtLeast(56.dp)
+        searchFor("front")
+        rule.onNodeWithText("1 match").assertIsDisplayed()
+        rule.onNode(isToggleable() and hasText("Front Door")).assert(hasStateDescription("Locked"))
+        rule.onNodeWithText("Kitchen").assertDoesNotExist()
+        // Favorites are found too, and a miss says so.
+        rule.onNodeWithContentDescription("Clear search").assertHeightIsAtLeast(56.dp).performClick()
+        searchFor("kit")
+        rule.onNodeWithText("1 match").assertIsDisplayed()
+        rule.onNode(isToggleable() and hasText("Kitchen")).assertIsOn()
+        rule.onNodeWithContentDescription("Clear search").performClick()
+        searchFor("garage")
+        rule.onNodeWithText("Nothing matches", substring = true).assertIsDisplayed()
+    }
+
     @Test
     fun lightRowReadsStateAndToggles() {
         val toggled = mutableListOf<String>()
@@ -114,6 +145,7 @@ class LightsScreenTest {
     fun fullWatchDisablesAddingAndExplainsWhy() {
         val full = (1..MAX_FAVORITES).map { light("light.l$it", "Lamp $it", on = false, dimmable = false) }
         show(state(favorites = full))
+        searchFor("bed")
         val addBedroom =
             hasText("Show on watch") and
                 SemanticsMatcher.expectValue(
@@ -130,6 +162,8 @@ class LightsScreenTest {
     fun largeTextStillPassesChecks() {
         show(state(), fontScale = 2f)
         scrollTo(hasText("Other lights, switches and locks"))
+        scrollTo(hasText("Show all 1"))
+        rule.onNodeWithText("Show all 1").assertHeightIsAtLeast(56.dp).performClick()
         scrollTo(hasText("Bedroom"))
         rule.onNode(isToggleable() and hasText("Bedroom")).assert(hasStateDescription("Off"))
     }

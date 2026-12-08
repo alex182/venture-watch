@@ -76,6 +76,17 @@
     <!-- Lights (T7) -->
     <string name="lights_intro">Choose up to %1$d lights, switches and locks to show on your watch. Changes here are sent to Home Assistant.</string>
     <string name="lights_section_watch">On your watch (%1$d of %2$d)</string>
+    <string name="lights_search_label">Search lights, switches and locks</string>
+    <string name="lights_search_placeholder">Name, like kitchen or front door</string>
+    <string name="lights_search_clear">Clear search</string>
+    <string name="lights_search_none">Nothing matches \"%1$s\". Try a shorter word.</string>
+    <string name="lights_search_hint">Type in the search box to find the other %1$d. You can also show them all.</string>
+    <string name="lights_show_all">Show all %1$d</string>
+    <string name="lights_hide_all">Hide the list</string>
+    <plurals name="lights_search_count">
+        <item quantity="one">1 match</item>
+        <item quantity="other">%1$d matches</item>
+    </plurals>
     <string name="lights_section_other">Other lights, switches and locks</string>
     <string name="lights_watch_empty">Nothing on your watch yet. Turn on “Show on watch” for a light, switch or lock below.</string>
     <string name="lights_none_in_ha">Home Assistant has no lights, switches or locks.</string>
