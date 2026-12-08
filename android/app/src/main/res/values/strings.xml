@@ -58,4 +58,31 @@
     <string name="settings_error_token_missing">Enter your access token.</string>
     <string name="settings_token_howto">To get a token: open Home Assistant, select your profile, then Security, then Create token under Long-lived access tokens.</string>
     <string name="open_settings">Open Settings</string>
+
+    <!-- Lights (T7) -->
+    <string name="lights_intro">Choose up to %1$d lights to show on your watch. Changes here are sent to Home Assistant.</string>
+    <string name="lights_section_watch">On your watch (%1$d of %2$d)</string>
+    <string name="lights_section_other">Other lights</string>
+    <string name="lights_watch_empty">No lights on your watch yet. Turn on “Show on watch” for a light below.</string>
+    <string name="lights_none_in_ha">Home Assistant has no lights.</string>
+    <string name="lights_order_hint">The watch shows lights in this order. Use Move up and Move down to change it.</string>
+    <string name="lights_state_on">On</string>
+    <string name="lights_state_on_percent">On, %1$d percent</string>
+    <string name="lights_state_off">Off</string>
+    <string name="lights_state_unavailable">Unavailable</string>
+    <string name="lights_state_unknown">Not found in Home Assistant</string>
+    <string name="lights_brightness">Brightness, %1$s</string>
+    <string name="lights_brightness_value">%1$d percent</string>
+    <string name="lights_dimmer">Dimmer, %1$s</string>
+    <string name="lights_brighter">Brighter, %1$s</string>
+    <string name="lights_show_on_watch">Show on watch</string>
+    <string name="lights_watch_full">Your watch is full (%1$d of %1$d). Remove a light from the watch first.</string>
+    <string name="lights_move_up">Move up</string>
+    <string name="lights_move_down">Move down</string>
+    <string name="lights_position">Position %1$d of %2$d</string>
+    <string name="lights_failed">Could not change %1$s. Check Home Assistant and try again.</string>
+    <string name="lights_offline">Not connected to Home Assistant, so nothing was changed.</string>
+    <string name="lights_dismiss">Dismiss</string>
+    <string name="lights_ha_status_connecting">Connecting</string>
+    <string name="lights_ha_status_auth_failed">Sign-in failed. Check your token in Settings.</string>
 </resources>

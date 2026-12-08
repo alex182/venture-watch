@@ -52,14 +52,6 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
 }
 
 @Composable
-fun LightsScreen(onOpenSettings: () -> Unit) {
-    ScreenColumn(title = stringResource(R.string.nav_lights)) {
-        BodyText(stringResource(R.string.lights_empty))
-        BigButton(stringResource(R.string.open_settings), onOpenSettings, icon = Icons.Outlined.Settings)
-    }
-}
-
-@Composable
 fun WatchScreen() {
     ScreenColumn(title = stringResource(R.string.nav_watch)) {
         StatusCard(

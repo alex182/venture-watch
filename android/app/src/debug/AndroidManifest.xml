@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only. Lets scripts/app-configure.sh set up the app without the token
+     ever appearing on an adb command line (docs/decisions.md D4). DUMP is held by the
+     adb shell but never granted to ordinary apps, so other apps cannot send this. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <receiver
+            android:name=".debug.DebugConfigureReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.venturewatch.companion.DEBUG_CONFIGURE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

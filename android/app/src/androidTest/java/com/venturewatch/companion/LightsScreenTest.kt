@@ -1,0 +1,144 @@
+package com.venturewatch.companion
+
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.venturewatch.companion.data.FavoritesRepository.Companion.MAX_FAVORITES
+import com.venturewatch.companion.ui.lights.LightUi
+import com.venturewatch.companion.ui.lights.LightsActions
+import com.venturewatch.companion.ui.lights.LightsContent
+import com.venturewatch.companion.ui.lights.LightsUiState
+import com.venturewatch.companion.ui.theme.VentureTheme
+import com.venturewatch.ha.HaConnectionState
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class LightsScreenTest {
+    @get:Rule
+    val rule = createComposeRule()
+
+    @Before
+    fun enableChecks() {
+        rule.enableAccessibilityChecks()
+    }
+
+    private fun light(id: String, name: String, on: Boolean, percent: Int? = null, dimmable: Boolean = true) =
+        LightUi(id, name, known = true, available = true, isOn = on, dimmable = dimmable, percent = percent)
+
+    private val kitchen = light("light.kitchen", "Kitchen", on = true, percent = 50)
+    private val porch = light("light.porch", "Porch", on = false, dimmable = false)
+    private val bedroom = light("light.bedroom", "Bedroom", on = false)
+
+    private fun show(state: LightsUiState, actions: LightsActions = LightsActions(), fontScale: Float = 1f) {
+        rule.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(fontScale)) {
+                VentureTheme { LightsContent(state, actions) }
+            }
+        }
+    }
+
+    private fun state(favorites: List<LightUi> = listOf(kitchen, porch), others: List<LightUi> = listOf(bedroom)) =
+        LightsUiState(
+            configured = true,
+            connection = HaConnectionState.Connected,
+            favorites = favorites,
+            others = others
+        )
+
+    private fun scrollTo(matcher: SemanticsMatcher) = rule.onNode(hasScrollAction()).performScrollToNode(matcher)
+
+    @Test
+    fun lightRowReadsStateAndToggles() {
+        val toggled = mutableListOf<String>()
+        show(state(), LightsActions(toggle = { toggled += it }))
+        val row = rule.onNode(isToggleable() and hasText("Kitchen") and hasStateDescription("On, 50 percent"))
+        row.assertIsOn().assertHeightIsAtLeast(56.dp).performClick()
+        assertEquals(listOf("light.kitchen"), toggled)
+        rule.onNode(isToggleable() and hasText("Porch")).assertIsOff()
+    }
+
+    @Test
+    fun brightnessButtonsAreLabelledPerLight() {
+        val steps = mutableListOf<Pair<String, Boolean>>()
+        show(state(), LightsActions(step = { id, up -> steps += id to up }))
+        rule.onNodeWithContentDescription("Brighter, Kitchen").assertHeightIsAtLeast(56.dp).performClick()
+        rule.onNodeWithContentDescription("Dimmer, Kitchen").performClick()
+        assertEquals(listOf("light.kitchen" to true, "light.kitchen" to false), steps)
+        rule.onNode(hasContentDescription("Brightness, Kitchen") and hasStateDescription("50 percent")).assertExists()
+        // On/off-only lights have no brightness controls.
+        rule.onNodeWithContentDescription("Brighter, Porch").assertDoesNotExist()
+    }
+
+    @Test
+    fun favoritesHaveMoveButtonsAndTalkBackActions() {
+        val moves = mutableListOf<Pair<String, Int>>()
+        show(state(), LightsActions(move = { id, d -> moves += id to d }))
+        rule.onNodeWithText("On your watch (2 of $MAX_FAVORITES)").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Move up, Kitchen").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Move down, Kitchen").performClick()
+        assertEquals(listOf("light.kitchen" to 1), moves)
+        // The Porch card offers "Move up" (not "Move down": it is last) as a custom action.
+        val porchCard = SemanticsMatcher("has custom actions [Move up]") { node ->
+            node.config.getOrElseNullable(SemanticsActions.CustomActions) { null }?.map { it.label } ==
+                listOf("Move up")
+        }
+        rule.onNode(porchCard).assertExists()
+    }
+
+    @Test
+    fun fullWatchDisablesAddingAndExplainsWhy() {
+        val full = (1..MAX_FAVORITES).map { light("light.l$it", "Lamp $it", on = false, dimmable = false) }
+        show(state(favorites = full))
+        val addBedroom =
+            hasText("Show on watch") and
+                SemanticsMatcher.expectValue(
+                    SemanticsProperties.ToggleableState,
+                    androidx.compose.ui.state.ToggleableState.Off
+                )
+        scrollTo(hasText("Bedroom"))
+        scrollTo(addBedroom)
+        rule.onNode(addBedroom).assertIsNotEnabled()
+        scrollTo(hasText("Your watch is full", substring = true))
+    }
+
+    @Test
+    fun largeTextStillPassesChecks() {
+        show(state(), fontScale = 2f)
+        scrollTo(hasText("Other lights"))
+        scrollTo(hasText("Bedroom"))
+        rule.onNode(isToggleable() and hasText("Bedroom")).assert(hasStateDescription("Off"))
+    }
+
+    @Test
+    fun notConfiguredPointsToSettings() {
+        var opened = false
+        show(LightsUiState(configured = false), LightsActions(openSettings = { opened = true }))
+        rule.onNodeWithText("Open Settings", substring = true).performClick()
+        assertEquals(true, opened)
+    }
+}

@@ -30,6 +30,8 @@ docker compose exec -w /workspace/android dev ./gradlew :core-ha:integrationTest
 
 The UI is dark-only and built for low vision. The rules are in the tickets' section 0: 7:1 text contrast, text at least 18sp, touch targets at least 56dp, TalkBack labels, and working at 200% font size. A unit test checks every color pair (`ContrastTest`). The emulator UI tests run with Compose accessibility checks on, at normal and 200% font size. When the font scale is above 1.3, the bottom bar becomes a single **Menu** button.
 
+**Lights** lists every `light.*` entity in Home Assistant. Each light has an on/off switch, and dimmable lights also get a brightness slider (10–100% in 10% steps) with − and + buttons. A **Show on watch** checkbox picks up to 8 favorites for the watch. You reorder them with Move up/Move down, which are also TalkBack actions, or by dragging. Drag is hidden at large text sizes. The screen only shows state that Home Assistant reports, with no optimistic updates. Favorites are stored in DataStore, and Home Assistant brightness (0–255) is converted to percent in `core-ha`'s `Brightness`.
+
 Versions: AGP 9.5.3 (built-in Kotlin, so no `kotlin-android` plugin), Kotlin 2.5.0, Compose BOM 2026.12.00, compileSdk 37.2 (Compose 1.13 needs 37.1 or later), minSdk 26.
 
 ## Emulator
@@ -38,6 +40,7 @@ Versions: AGP 9.5.3 (built-in Kotlin, so no `kotlin-android` plugin), Kotlin 2.5
 scripts/emu-create.sh && scripts/emu-start.sh   # headless; boots in about 30 s
 scripts/emu-screenshot.sh > shot.png
 scripts/app-install.sh                          # build and install the debug APK
+scripts/app-configure.sh                        # point the debug app at the dev HA (token pushed as a file)
 scripts/emu-stop.sh
 ```
 

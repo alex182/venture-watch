@@ -56,6 +56,7 @@ dependencies {
     implementation(libs.compose.ui.base)
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.extended)
+    implementation(libs.reorderable)
     implementation(libs.compose.preview)
     debugImplementation(libs.compose.tooling)
 

@@ -27,3 +27,5 @@ Short records of choices that someone might otherwise question later.
 **Finding:** While testing T5, typing the token with `adb shell input text <token>` put the token into the device log. `adbd` logs every shell command it runs (`adbd service requested 'shell,v2,raw:input text …'`). The app itself logs nothing containing the token: we checked logcat and the app's DataStore files, which hold only ciphertext.
 
 **Rule:** Scripts must never pass the token as an adb argument, so no `am broadcast --es token …` either. T16's debug configuration should `adb push` the token to a file and have the debug-only receiver read it and then delete it.
+
+**Done in T7:** `scripts/app-configure.sh [url] [token-file]` pushes the token file into the app's external files dir and sends `DEBUG_CONFIGURE` with only the URL. `DebugConfigureReceiver` (in `app/src/debug`, so it doesn't exist in release builds) saves the settings and deletes the file. The receiver requires `android.permission.DUMP`, which the adb shell holds and ordinary apps can't get. After using it, the token's prefix doesn't appear in logcat. Run `adb logcat -c` if you ever typed the token by hand.
