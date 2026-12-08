@@ -24,6 +24,10 @@ class CodecTest {
         ),
         StateUpdate(6, eid = "light.kitchen", on = true, bri = 40),
         StateUpdate(7, eid = "light.porch", on = false),
+        Entities(14, listOf(EntityInfo("lock.front_door", "Front Door", EntityInfo.KIND_LOCK, dim = false))),
+        StateUpdate(15, eid = "lock.front_door", on = true, st = StateUpdate.LOCK_LOCKED),
+        StateUpdate(16, eid = "lock.front_door", on = false, st = StateUpdate.LOCK_JAMMED),
+        Ack(17, ack = 16, ok = false, err = Ack.ERR_NOT_ALLOWED),
         Command(8, eid = "light.kitchen", op = CommandOp.Toggle),
         Command(9, eid = "light.kitchen", op = CommandOp.Set, on = true, bri = 70),
         Ack(10, ack = 8, ok = true),
@@ -45,6 +49,22 @@ class CodecTest {
         for (msg in samples) {
             assertEquals(DecodeResult.Ok(msg), MessageCodec.decode(MessageCodec.encode(msg)))
         }
+    }
+
+    @Test
+    fun lockWireFormat() {
+        assertEquals(
+            """{"t":"state","id":15,"eid":"lock.front_door","on":true,"st":"locked"}""",
+            MessageCodec.encode(
+                StateUpdate(15, "lock.front_door", on = true, st = StateUpdate.LOCK_LOCKED)
+            ).decodeToString()
+        )
+        assertEquals(
+            """{"t":"entities","id":14,"items":[{"eid":"lock.front_door","name":"Front Door","kind":"lock","dim":false}]}""",
+            MessageCodec.encode(
+                Entities(14, listOf(EntityInfo("lock.front_door", "Front Door", EntityInfo.KIND_LOCK, dim = false)))
+            ).decodeToString()
+        )
     }
 
     @Test

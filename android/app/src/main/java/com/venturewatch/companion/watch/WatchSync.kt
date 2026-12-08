@@ -48,6 +48,7 @@ class WatchSync(
     private val onReady: suspend () -> Unit = {},
     lightControl: LightControl? = null,
     haConnected: () -> Boolean = { false },
+    allowUnlock: suspend () -> Boolean = { true },
     private val log: (LogCategory, String) -> Unit = { _, text -> Log.i(TAG, text) }
 ) {
     private val commands = WatchCommandHandler(
@@ -56,6 +57,8 @@ class WatchSync(
         isFavorite = { it in favorites.first() },
         haConnected = { lightControl != null && haConnected() },
         respond = { cmd, ok, err -> watch.respond(cmd, ok, err) },
+        stateOf = { lights.first()[it] },
+        allowUnlock = allowUnlock,
         onResult = { cmd, ok, err ->
             val name = lights.first()[cmd.eid]?.displayName ?: cmd.eid
             if (ok) {
@@ -145,19 +148,33 @@ class WatchSync(
         override suspend fun turnOn(entityId: String) = Unit
         override suspend fun turnOff(entityId: String) = Unit
         override suspend fun setBrightnessPercent(entityId: String, percent: Int) = Unit
+        override suspend fun lock(entityId: String) = Unit
+        override suspend fun unlock(entityId: String) = Unit
     }
 
     companion object {
         private const val TAG = "VentureWatchSync"
         const val TIME_RESEND_MS = 6 * 60 * 60 * 1000L
 
-        fun entityInfo(id: String, state: EntityState?) = EntityInfo(
-            eid = id,
-            name = state?.displayName ?: id.substringAfter('.'),
-            dim = state?.isDimmable == true
-        )
+        fun entityInfo(id: String, state: EntityState?): EntityInfo {
+            val kind = when (LightsRepository.domainOf(id)) {
+                "lock" -> EntityInfo.KIND_LOCK
+                "switch" -> EntityInfo.KIND_SWITCH
+                else -> EntityInfo.KIND_LIGHT
+            }
+            return EntityInfo(
+                eid = id,
+                name = state?.displayName ?: id.substringAfter('.'),
+                kind = kind,
+                dim = kind == EntityInfo.KIND_LIGHT && state?.isDimmable == true
+            )
+        }
 
         fun stateOf(id: String, e: EntityState): StateUpdate {
+            if (e.isLock) {
+                val st = if (e.isAvailable) e.state else StateUpdate.LOCK_UNAVAILABLE
+                return StateUpdate(0, id, on = e.isLocked, st = st)
+            }
             val on = e.isOn
             return StateUpdate(0, id, on, bri = if (on && e.isDimmable) LightsRepository.percentOf(e) else null)
         }

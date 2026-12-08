@@ -76,6 +76,7 @@ import com.venturewatch.companion.ui.home.HomeRoute
 import com.venturewatch.companion.ui.lights.LightsScreen
 import com.venturewatch.companion.ui.lights.LightsViewModel
 import com.venturewatch.companion.ui.log.LogRoute
+import com.venturewatch.companion.ui.settings.LockSettingsSection
 import com.venturewatch.companion.ui.settings.NotificationSettingsSection
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
@@ -205,6 +206,11 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                         ttlMinutes = ttl,
                         onShowOnPhoneChange = { scope.launch { container.notifyStore.setShowOnPhone(it) } },
                         onTtlChange = { scope.launch { container.notifyStore.setTtlMinutes(it) } }
+                    )
+                    val allowUnlock by container.lockSettings.allowWatchUnlock.collectAsStateWithLifecycle(true)
+                    LockSettingsSection(
+                        allowWatchUnlock = allowUnlock,
+                        onAllowWatchUnlockChange = { scope.launch { container.lockSettings.setAllowWatchUnlock(it) } }
                     )
                 }
             }

@@ -74,15 +74,24 @@
     <string name="open_settings">Open Settings</string>
 
     <!-- Lights (T7) -->
-    <string name="lights_intro">Choose up to %1$d lights to show on your watch. Changes here are sent to Home Assistant.</string>
+    <string name="lights_intro">Choose up to %1$d lights, switches and locks to show on your watch. Changes here are sent to Home Assistant.</string>
     <string name="lights_section_watch">On your watch (%1$d of %2$d)</string>
-    <string name="lights_section_other">Other lights</string>
-    <string name="lights_watch_empty">No lights on your watch yet. Turn on “Show on watch” for a light below.</string>
-    <string name="lights_none_in_ha">Home Assistant has no lights.</string>
-    <string name="lights_order_hint">The watch shows lights in this order. Use Move up and Move down to change it.</string>
+    <string name="lights_section_other">Other lights, switches and locks</string>
+    <string name="lights_watch_empty">Nothing on your watch yet. Turn on “Show on watch” for a light, switch or lock below.</string>
+    <string name="lights_none_in_ha">Home Assistant has no lights, switches or locks.</string>
+    <string name="lights_order_hint">The watch shows them in this order. Use Move up and Move down to change it.</string>
     <string name="lights_state_on">On</string>
     <string name="lights_state_on_percent">On, %1$d percent</string>
     <string name="lights_state_off">Off</string>
+    <string name="locks_state_locked">Locked</string>
+    <string name="settings_section_locks">Locks</string>
+    <string name="settings_locks_unlock_label">Allow unlocking from the watch</string>
+    <string name="settings_locks_unlock_detail">Locking from the watch always works. To unlock, the watch asks you to press the button a second time. Turn this off to only allow locking.</string>
+    <string name="locks_state_unlocked">Unlocked</string>
+    <string name="locks_state_locking">Locking</string>
+    <string name="locks_state_unlocking">Unlocking</string>
+    <string name="locks_state_jammed">Jammed. Check the lock.</string>
+    <string name="locks_state_open">Open</string>
     <string name="lights_state_unavailable">Unavailable</string>
     <string name="lights_state_unknown">Not found in Home Assistant</string>
     <string name="lights_brightness">Brightness, %1$s</string>
@@ -90,7 +99,7 @@
     <string name="lights_dimmer">Dimmer, %1$s</string>
     <string name="lights_brighter">Brighter, %1$s</string>
     <string name="lights_show_on_watch">Show on watch</string>
-    <string name="lights_watch_full">Your watch is full (%1$d of %1$d). Remove a light from the watch first.</string>
+    <string name="lights_watch_full">Your watch is full (%1$d of %1$d). Remove one from the watch first.</string>
     <string name="lights_move_up">Move up</string>
     <string name="lights_move_down">Move down</string>
     <string name="lights_position">Position %1$d of %2$d</string>
@@ -124,7 +133,7 @@
     <string name="vw_no_time">--:--</string>
     <string name="vw_link_connected">Linked to phone</string>
     <string name="vw_link_disconnected">Not linked to phone</string>
-    <string name="vw_no_lights">No lights chosen. Pick lights in the Lights tab.</string>
+    <string name="vw_no_lights">Nothing chosen. Pick lights, switches or locks in the Lights tab.</string>
     <string name="vw_light_position">Light %1$d of %2$d</string>
     <string name="vw_sending">Sending…</string>
     <string name="vw_buzz">Vibrated (%1$s)</string>
@@ -135,6 +144,8 @@
     <string name="vw_previous_light">Previous light</string>
     <string name="vw_next_light">Next light</string>
     <string name="vw_toggle">Turn %1$s on or off</string>
+    <string name="vw_toggle_lock">Lock or unlock %1$s</string>
+    <string name="vw_press_again_unlock">Press again to unlock</string>
     <string name="vw_dimmer">Dimmer</string>
     <string name="vw_brighter">Brighter</string>
     <string name="vw_dismiss">Dismiss notification</string>

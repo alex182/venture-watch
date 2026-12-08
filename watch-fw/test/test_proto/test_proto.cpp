@@ -160,6 +160,26 @@ void test_to_ascii_transliterates() {
   TEST_ASSERT_EQUAL_STRING("ueu", out);
 }
 
+void test_kinds_and_state_labels() {
+  using vw::Kind;
+  TEST_ASSERT_TRUE(vw::kindFromString("light") == Kind::Light);
+  TEST_ASSERT_TRUE(vw::kindFromString("switch") == Kind::Switch);
+  TEST_ASSERT_TRUE(vw::kindFromString("lock") == Kind::Lock);
+  TEST_ASSERT_TRUE(vw::kindFromString("fan") == Kind::Unknown);
+  TEST_ASSERT_TRUE(vw::kindFromString(nullptr) == Kind::Unknown);
+  char b[16];
+  TEST_ASSERT_EQUAL_STRING("On 40%", vw::stateLabel(Kind::Light, true, true, 40, nullptr, b, sizeof(b)));
+  TEST_ASSERT_EQUAL_STRING("Off", vw::stateLabel(Kind::Light, true, false, -1, nullptr, b, sizeof(b)));
+  TEST_ASSERT_EQUAL_STRING("On", vw::stateLabel(Kind::Switch, true, true, 40, nullptr, b, sizeof(b)));
+  TEST_ASSERT_EQUAL_STRING("Locked", vw::stateLabel(Kind::Lock, true, true, -1, "locked", b, sizeof(b)));
+  TEST_ASSERT_EQUAL_STRING("Jammed", vw::stateLabel(Kind::Lock, true, false, -1, "jammed", b, sizeof(b)));
+  TEST_ASSERT_EQUAL_STRING("Unlocked", vw::stateLabel(Kind::Lock, true, false, -1, nullptr, b, sizeof(b)));
+  TEST_ASSERT_EQUAL_STRING("Unknown", vw::stateLabel(Kind::Lock, false, false, -1, nullptr, b, sizeof(b)));
+  TEST_ASSERT_TRUE(vw::pressNeedsConfirm(Kind::Lock, true, true));
+  TEST_ASSERT_FALSE(vw::pressNeedsConfirm(Kind::Lock, true, false));
+  TEST_ASSERT_FALSE(vw::pressNeedsConfirm(Kind::Switch, true, true));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_spec_example_encodes_byte_for_byte);
@@ -173,5 +193,6 @@ int main() {
   RUN_TEST(test_rejects_oversize_reassembly);
   RUN_TEST(test_id_memory_keeps_last_16);
   RUN_TEST(test_to_ascii_transliterates);
+  RUN_TEST(test_kinds_and_state_labels);
   return UNITY_END();
 }

@@ -1,5 +1,6 @@
 package com.venturewatch.companion.watch
 
+import com.venturewatch.ha.EntityState
 import com.venturewatch.ha.HaCommandException
 import com.venturewatch.ha.HaNotConnectedException
 import com.venturewatch.protocol.Ack
@@ -28,19 +29,85 @@ class WatchCommandHandlerTest {
         override suspend fun turnOn(entityId: String) = record("on $entityId")
         override suspend fun turnOff(entityId: String) = record("off $entityId")
         override suspend fun setBrightnessPercent(entityId: String, percent: Int) = record("bri $entityId $percent")
+        override suspend fun lock(entityId: String) = record("lock $entityId")
+        override suspend fun unlock(entityId: String) = record("unlock $entityId")
     }
 
     private val lights = FakeLights()
     private val acks = mutableListOf<String>()
     private var online = true
+    private var allowUnlock = true
+    private val haStates = mutableMapOf<String, String>()
+
+    private fun entity(id: String, state: String) = EntityState(id, state, null, null, emptyList())
 
     private fun TestScope.handler() = WatchCommandHandler(
         backgroundScope,
         lights,
-        isFavorite = { it.startsWith("light.fav") },
+        isFavorite = { it.startsWith("light.fav") || it.startsWith("lock.fav") || it.startsWith("switch.fav") },
         haConnected = { online },
-        respond = { cmd, ok, err -> acks += "${cmd.id}:${if (ok) "ok" else err}" }
+        respond = { cmd, ok, err -> acks += "${cmd.id}:${if (ok) "ok" else err}" },
+        stateOf = { id -> haStates[id]?.let { entity(id, it) } },
+        allowUnlock = { allowUnlock }
     )
+
+    @Test
+    fun lockToggleDependsOnTheCurrentState() = runTest {
+        val h = handler()
+        haStates += mapOf(
+            "lock.fav_front" to "locked",
+            "lock.fav_back" to "unlocked",
+            "lock.fav_garage" to "jammed",
+            "lock.fav_side" to "unlocking",
+            "lock.fav_shed" to "unavailable"
+        )
+        h.handle(toggle(1, "lock.fav_front"))
+        h.handle(toggle(2, "lock.fav_back"))
+        h.handle(toggle(3, "lock.fav_garage"))
+        h.handle(toggle(4, "lock.fav_side"))
+        h.handle(toggle(5, "lock.fav_shed"))
+        runCurrent()
+        assertEquals(
+            setOf("unlock lock.fav_front", "lock lock.fav_back", "lock lock.fav_garage"),
+            lights.calls.toSet()
+        )
+        assertEquals(setOf("1:ok", "2:ok", "3:ok", "4:${Ack.ERR_BUSY}", "5:${Ack.ERR_FAILED}"), acks.toSet())
+    }
+
+    @Test
+    fun lockSetAndUnlockPermission() = runTest {
+        val h = handler()
+        haStates["lock.fav_front"] = "locked"
+        allowUnlock = false
+        h.handle(toggle(1, "lock.fav_front"))
+        h.handle(set(2, on = false, eid = "lock.fav_front"))
+        h.handle(set(3, on = true, eid = "lock.fav_front")) // locking is always allowed
+        h.handle(set(4, bri = 50, eid = "lock.fav_front"))
+        h.handle(toggle(5, "lock.not_a_favorite"))
+        runCurrent()
+        assertEquals(listOf("lock lock.fav_front"), lights.calls)
+        assertEquals(
+            setOf(
+                "1:${Ack.ERR_NOT_ALLOWED}",
+                "2:${Ack.ERR_NOT_ALLOWED}",
+                "3:ok",
+                "4:${Ack.ERR_BAD_FIELD}",
+                "5:${Ack.ERR_UNKNOWN_ENTITY}"
+            ),
+            acks.toSet()
+        )
+    }
+
+    @Test
+    fun switchesToggleAndRefuseBrightness() = runTest {
+        val h = handler()
+        h.handle(toggle(1, "switch.fav_coffee"))
+        h.handle(set(2, on = false, eid = "switch.fav_coffee"))
+        h.handle(set(3, bri = 40, eid = "switch.fav_coffee"))
+        advanceTimeBy(WatchCommandHandler.DEBOUNCE_MS + 1)
+        assertEquals(listOf("toggle switch.fav_coffee", "off switch.fav_coffee"), lights.calls)
+        assertEquals(setOf("1:ok", "2:ok", "3:${Ack.ERR_BAD_FIELD}"), acks.toSet())
+    }
 
     private fun toggle(id: Int, eid: String = "light.fav1") = Command(id, eid, CommandOp.Toggle)
     private fun set(id: Int, bri: Int? = null, on: Boolean? = null, eid: String = "light.fav1") =

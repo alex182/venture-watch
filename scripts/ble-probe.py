@@ -368,6 +368,7 @@ async def main():
             shot("cmd-done")
 
             step("serial `t` with no ack → watch retries 3 times with the same id, then shows Not sent")
+            await asyncio.sleep(0.4)  # the watch sends at most one cmd per 300 ms
             ser.write(b"t\n")
             seen = []
             deadline = time.monotonic() + 10
@@ -379,6 +380,79 @@ async def main():
             check(len(seen) == 4 and len(set(seen)) == 1, f"4 attempts with one id: {seen}")
             await asyncio.sleep(2.5)
             shot("cmd-not-sent")
+
+            step("lights, switches and locks: long press selects, a locked lock needs a second press")
+            m, text = await link.send({"t": "entities", "items": [
+                {"eid": "light.kitchen", "name": "Kitchen", "kind": "light", "dim": True},
+                {"eid": "lock.front_door", "name": "Front Door", "kind": "lock", "dim": False},
+                {"eid": "switch.coffee", "name": "Coffee Maker", "kind": "switch", "dim": False}]}, mtu - 4)
+            check((await link.ack(m["id"]) or {}).get("ok") is True, "entities with a lock and a switch acked")
+            for st in ({"eid": "light.kitchen", "on": True, "bri": 40},
+                       {"eid": "lock.front_door", "on": True, "st": "locked"},
+                       {"eid": "switch.coffee", "on": False}):
+                m, _ = await link.send({"t": "state", **st}, mtu - 4)
+                check((await link.ack(m["id"]) or {}).get("ok") is True, f"state {st['eid']} acked")
+
+            async def press():
+                ser.write(b"b\n")
+                await asyncio.sleep(0.7)  # past the double-press window
+
+            async def answer(cmd, ok=True, err=None):
+                ack = {"t": "ack", "ack": cmd["id"], "ok": ok}
+                if err:
+                    ack["err"] = err
+                await link.send(ack, mtu - 4)
+
+            ser.write(b"n\n")
+            check(await ser.expect("EV long press (serial): item 2 of 3 lock.front_door"), "long press selects the lock")
+            shot("lock-locked")
+
+            await press()
+            check(await ser.expect("EV lock.front_door is locked: press again to unlock"), "first press asks to confirm")
+            check(await link.recv(lambda x: x.get("t") == "cmd", 1) is None, "nothing sent on the first press")
+            shot("lock-press-again")
+            await press()
+            cmd = await link.recv(lambda x: x.get("t") == "cmd", 3)
+            check(cmd is not None and cmd.get("eid") == "lock.front_door" and cmd.get("op") == "toggle",
+                  "second press sends cmd toggle lock.front_door")
+            if cmd:
+                await answer(cmd)
+                m, _ = await link.send({"t": "state", "eid": "lock.front_door", "on": False, "st": "unlocked"}, mtu - 4)
+                await link.ack(m["id"])
+            shot("lock-unlocked")
+
+            await press()  # unlocked: one press locks
+            cmd = await link.recv(lambda x: x.get("t") == "cmd", 3)
+            check(cmd is not None and cmd.get("eid") == "lock.front_door", "one press locks an unlocked lock")
+            if cmd:
+                await answer(cmd)
+                m, _ = await link.send({"t": "state", "eid": "lock.front_door", "on": True, "st": "locked"}, mtu - 4)
+                await link.ack(m["id"])
+
+            await press()
+            check(await ser.expect("EV lock.front_door is locked: press again to unlock"), "asks again")
+            check(await ser.expect("EV unlock not confirmed", 7), "the confirmation times out after 5 s")
+            check(await link.recv(lambda x: x.get("t") == "cmd", 0.5) is None, "nothing sent after the timeout")
+
+            await press()
+            await press()
+            cmd = await link.recv(lambda x: x.get("t") == "cmd", 3)
+            check(cmd is not None, "confirmed unlock sent")
+            if cmd:
+                await answer(cmd, ok=False, err="not_allowed")
+            await asyncio.sleep(0.5)
+            shot("lock-unlock-off")  # the phone has unlocking turned off
+
+            ser.write(b"n\n")
+            check(await ser.expect("EV long press (serial): item 3 of 3 switch.coffee"), "long press selects the switch")
+            await press()
+            cmd = await link.recv(lambda x: x.get("t") == "cmd", 3)
+            check(cmd is not None and cmd.get("eid") == "switch.coffee", "one press toggles the switch")
+            if cmd:
+                await answer(cmd)
+                m, _ = await link.send({"t": "state", "eid": "switch.coffee", "on": True}, mtu - 4)
+                await link.ack(m["id"])
+            shot("switch-on")
 
     if ser:
         step("disconnect")

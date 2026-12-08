@@ -47,6 +47,12 @@ data class NotifyClear(override val id: Int, val tag: String) : WatchMessage()
 data class EntityInfo(val eid: String, val name: String, val kind: String = KIND_LIGHT, val dim: Boolean) {
     companion object {
         const val KIND_LIGHT = "light"
+
+        /** An on/off switch (`switch.*`): like a light without brightness. */
+        const val KIND_SWITCH = "switch"
+
+        /** A door lock: `on` in `state` means locked, `st` gives the detail. Never dimmable. */
+        const val KIND_LOCK = "lock"
     }
 }
 
@@ -56,7 +62,25 @@ data class Entities(override val id: Int, val items: List<EntityInfo>) : WatchMe
 
 @Serializable
 @SerialName("state")
-data class StateUpdate(override val id: Int, val eid: String, val on: Boolean, val bri: Int? = null) : WatchMessage()
+data class StateUpdate(
+    override val id: Int,
+    val eid: String,
+    /** Lights: on. Locks: locked. */
+    val on: Boolean,
+    val bri: Int? = null,
+    /** Locks only: one of the LOCK_* values. */
+    val st: String? = null
+) : WatchMessage() {
+    companion object {
+        const val LOCK_LOCKED = "locked"
+        const val LOCK_UNLOCKED = "unlocked"
+        const val LOCK_LOCKING = "locking"
+        const val LOCK_UNLOCKING = "unlocking"
+        const val LOCK_JAMMED = "jammed"
+        const val LOCK_OPEN = "open"
+        const val LOCK_UNAVAILABLE = "unavailable"
+    }
+}
 
 @Serializable
 enum class CommandOp {
@@ -88,6 +112,9 @@ data class Ack(override val id: Int, val ack: Int, val ok: Boolean, val err: Str
         const val ERR_BUSY = "busy"
         const val ERR_FAILED = "failed"
         const val ERR_HA_OFFLINE = "ha_offline"
+
+        /** The user turned off unlocking from the watch on the phone. */
+        const val ERR_NOT_ALLOWED = "not_allowed"
     }
 }
 

@@ -129,7 +129,7 @@ class LightsScreenTest {
     @Test
     fun largeTextStillPassesChecks() {
         show(state(), fontScale = 2f)
-        scrollTo(hasText("Other lights"))
+        scrollTo(hasText("Other lights, switches and locks"))
         scrollTo(hasText("Bedroom"))
         rule.onNode(isToggleable() and hasText("Bedroom")).assert(hasStateDescription("Off"))
     }

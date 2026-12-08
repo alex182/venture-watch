@@ -57,3 +57,27 @@
       turn_off:
         - action: input_boolean.turn_off
           target: {entity_id: input_boolean.porch_power}
+
+# Fake door lock (locks, added after T16). input_boolean on = locked.
+- lock:
+    - name: Front Door
+      unique_id: venture_dev_front_door
+      state: "{{ 'locked' if is_state('input_boolean.front_door_locked', 'on') else 'unlocked' }}"
+      lock:
+        - action: input_boolean.turn_on
+          target: {entity_id: input_boolean.front_door_locked}
+      unlock:
+        - action: input_boolean.turn_off
+          target: {entity_id: input_boolean.front_door_locked}
+
+# Fake on/off switch (switches, added after T16).
+- switch:
+    - name: Coffee Maker
+      unique_id: venture_dev_coffee_maker
+      state: "{{ is_state('input_boolean.coffee_maker_power', 'on') }}"
+      turn_on:
+        - action: input_boolean.turn_on
+          target: {entity_id: input_boolean.coffee_maker_power}
+      turn_off:
+        - action: input_boolean.turn_off
+          target: {entity_id: input_boolean.coffee_maker_power}

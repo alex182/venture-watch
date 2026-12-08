@@ -1,5 +1,8 @@
 #include "proto.h"
 
+#include <cstdio>
+#include <cstring>
+
 namespace vw {
 
 void FrameDecoder::reset() {
@@ -118,6 +121,34 @@ void toAscii(const char* in, char* out, size_t outSize) {
     for (const char* r = replacement(extra ? cp : 0xFFFD); *r && o + 1 < outSize; r++) out[o++] = *r;
   }
   out[o] = '\0';
+}
+
+Kind kindFromString(const char* s) {
+  if (!s) return Kind::Unknown;
+  if (strcmp(s, "light") == 0) return Kind::Light;
+  if (strcmp(s, "switch") == 0) return Kind::Switch;
+  if (strcmp(s, "lock") == 0) return Kind::Lock;
+  return Kind::Unknown;
+}
+
+const char* stateLabel(Kind kind, bool known, bool on, int bri, const char* st, char* buf, size_t n) {
+  if (!known) {
+    snprintf(buf, n, "Unknown");
+  } else if (kind == Kind::Lock) {
+    const char* s = st ? st : (on ? "locked" : "unlocked");
+    if (strcmp(s, "locked") == 0) snprintf(buf, n, "Locked");
+    else if (strcmp(s, "unlocked") == 0) snprintf(buf, n, "Unlocked");
+    else if (strcmp(s, "locking") == 0) snprintf(buf, n, "Locking");
+    else if (strcmp(s, "unlocking") == 0) snprintf(buf, n, "Unlocking");
+    else if (strcmp(s, "jammed") == 0) snprintf(buf, n, "Jammed");
+    else if (strcmp(s, "open") == 0) snprintf(buf, n, "Open");
+    else snprintf(buf, n, "Unavailable");
+  } else if (on && bri >= 0 && kind == Kind::Light) {
+    snprintf(buf, n, "On %d%%", bri);
+  } else {
+    snprintf(buf, n, on ? "On" : "Off");
+  }
+  return buf;
 }
 
 }  // namespace vw

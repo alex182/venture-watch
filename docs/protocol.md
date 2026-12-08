@@ -130,14 +130,17 @@ Removes every notification with that tag. Ack `ok:true` even if there was none.
 {"t":"entities","id":9,"items":[{"eid":"light.porch","name":"Porch","kind":"light","dim":false},{"eid":"light.kitchen","name":"Kitchen","kind":"light","dim":true}]}
 ```
 
-This is the full, ordered list of favorites to show. It replaces any earlier list. `kind` is always `"light"` in v1, and the watch MUST skip items with a kind it doesn't know. `dim: true` means the light supports brightness. `eid` is the Home Assistant entity id and is the key for `state` and `cmd`. The watch shows `name` and never shows `eid`. The phone sends `state` for every item right after this message.
+This is the full, ordered list of favorites to show. It replaces any earlier list. `kind` is `"light"`, `"switch"` (on/off only) or `"lock"` (a door lock). The watch MUST skip items with a kind it doesn't know, so older watches simply don't show switches and locks. `dim: true` means the light supports brightness. It is always `false` for switches and locks. `eid` is the Home Assistant entity id and is the key for `state` and `cmd`. The watch shows `name` and never shows `eid`. The phone sends `state` for every item right after this message.
 
 ### `state`
 
 ```json
 {"t":"state","id":10,"eid":"light.kitchen","on":true,"bri":40}
 {"t":"state","id":11,"eid":"light.porch","on":false}
+{"t":"state","id":12,"eid":"lock.front_door","on":true,"st":"locked"}
 ```
+
+For a lock, `on` means locked, and `st` is the detail: `locked`, `unlocked`, `locking`, `unlocking`, `jammed`, `open` or `unavailable`. Only `locked` sets `on:true`. The watch SHOULD show `st` in words. For a switch, `on` is on, just like a light without `bri`.
 
 The current state reported by Home Assistant. `bri` is brightness in percent and is only sent while a dimmable light is on. The watch shows only these values. After sending a `cmd` it MUST NOT change the light on screen until a `state` arrives (it MAY show a "sending" indicator). A `state` for an `eid` not in the current list is acked `ok:true` and ignored.
 
@@ -149,8 +152,10 @@ The current state reported by Home Assistant. `bri` is brightness in percent and
 {"t":"cmd","id":5,"eid":"light.kitchen","op":"set","on":false}
 ```
 
-- `toggle`: flip on/off.
-- `set`: needs at least one of `on` and `bri`. `bri` 1–100 turns the light on at that brightness, and `bri: 0` turns it off. `on:false` turns the light off even if `bri` is also given. `on:true` alone turns it on at its last brightness.
+- `toggle`: flip on/off. For a lock, `toggle` unlocks a locked lock and locks anything else (unlocked, open, jammed). While a lock is `locking` or `unlocking`, the phone answers `busy`.
+- **Unlocking needs a confirmation on the watch.** When the selected lock is locked, the first press MUST only show "Press again" and send nothing. Only a second press within 5 s sends the `cmd`. Locking takes one press. The phone can refuse unlocking from the watch entirely (a user setting), and then answers `not_allowed`.
+- `set` for a lock: `on:true` locks and `on:false` unlocks; `bri` is `bad_field`. For a switch: `on` only; `bri` is `bad_field`.
+- `set` for a light: needs at least one of `on` and `bri`. `bri` 1–100 turns the light on at that brightness, and `bri: 0` turns it off. `on:false` turns the light off even if `bri` is also given. `on:true` alone turns it on at its last brightness.
 - The phone acks when Home Assistant has accepted the service call (`ok:true`), or with `ok:false` and an error (see below). The result shows up later as a `state` message. The watch SHOULD send at most one `cmd` per light every 300 ms.
 - The phone also debounces. The first `set` for a light opens a 250 ms window. Later `set`s for that light within the window replace it, and only the last one is sent to Home Assistant. Every command in the window gets the ack of that call. The window doesn't restart, so even a steady stream reaches Home Assistant every 250 ms.
 
@@ -169,6 +174,7 @@ The current state reported by Home Assistant. `bri` is brightness in percent and
 | `unknown_entity` | `eid` is not in the current favorites list |
 | `busy` | can't handle it now; the sender MAY retry later |
 | `ha_offline` | the phone is not connected to Home Assistant |
+| `not_allowed` | unlocking from the watch is turned off in the phone app |
 | `failed` | anything else |
 
 ### `time`

@@ -50,7 +50,9 @@ import com.venturewatch.companion.ui.components.ScreenColumn
 import com.venturewatch.companion.ui.components.highVisibilityFocus
 import com.venturewatch.companion.ui.theme.MinTouchTarget
 import com.venturewatch.companion.ui.theme.VentureColors
+import com.venturewatch.protocol.EntityInfo
 import com.venturewatch.protocol.Notify
+import com.venturewatch.protocol.StateUpdate
 import com.venturewatch.transport.fake.VirtualWatchState
 import java.time.Instant
 import java.time.ZoneOffset
@@ -113,7 +115,8 @@ fun VirtualWatchContent(
                 actions.nextLight
             )
             if (light != null) {
-                WatchButton(stringResource(R.string.vw_toggle, light.name), Icons.Outlined.PowerSettingsNew, true) {
+                val label = if (light.kind == EntityInfo.KIND_LOCK) R.string.vw_toggle_lock else R.string.vw_toggle
+                WatchButton(stringResource(label, light.name), Icons.Outlined.PowerSettingsNew, true) {
                     actions.toggle(light.eid)
                 }
                 if (light.dim) {
@@ -244,8 +247,21 @@ private fun LightLine(state: VirtualWatchState, lightId: String?, selectedLight:
     val s = state.states[info.eid]
     val status = when {
         s == null -> "…"
+
+        info.kind == EntityInfo.KIND_LOCK -> when (s.st) {
+            StateUpdate.LOCK_LOCKED -> stringResource(R.string.locks_state_locked)
+            StateUpdate.LOCK_LOCKING -> stringResource(R.string.locks_state_locking)
+            StateUpdate.LOCK_UNLOCKING -> stringResource(R.string.locks_state_unlocking)
+            StateUpdate.LOCK_JAMMED -> stringResource(R.string.locks_state_jammed)
+            StateUpdate.LOCK_OPEN -> stringResource(R.string.locks_state_open)
+            StateUpdate.LOCK_UNAVAILABLE -> stringResource(R.string.lights_state_unavailable)
+            else -> stringResource(R.string.locks_state_unlocked)
+        }
+
         s.on && s.bri != null -> stringResource(R.string.lights_state_on_percent, s.bri!!)
+
         s.on -> stringResource(R.string.lights_state_on)
+
         else -> stringResource(R.string.lights_state_off)
     }
     Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
@@ -261,6 +277,14 @@ private fun LightLine(state: VirtualWatchState, lightId: String?, selectedLight:
                 FaceWhite
             }
         )
+        if (state.confirmUnlock == info.eid) {
+            Text(
+                stringResource(R.string.vw_press_again_unlock),
+                style = MaterialTheme.typography.headlineSmall,
+                color = FaceYellow,
+                fontWeight = FontWeight.Bold
+            )
+        }
         if (state.sending == info.eid) {
             Text(stringResource(R.string.vw_sending), style = MaterialTheme.typography.bodyLarge, color = FaceGrey)
         }

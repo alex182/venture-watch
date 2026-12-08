@@ -2,7 +2,8 @@
 # T16: one command proves the Phase 1 path on the emulator with the virtual watch:
 #   HA notify script -> app -> watch, and watch button -> app -> HA light.
 #   scripts/e2e.sh [light] [favorites]   (from the host or inside the dev container)
-#   defaults: light.kitchen  light.kitchen,light.bedroom  (or E2E_LIGHT / E2E_FAVORITES)
+#   defaults: light.kitchen  light.kitchen,light.bedroom,switch.coffee_maker,lock.front_door
+#   (or E2E_LIGHT / E2E_FAVORITES). The switch and lock checks run when those are favorites.
 # Starts Home Assistant and the emulator if needed, installs the debug APK, configures it
 # (token pushed as a file, never on a command line: docs/decisions.md D4), starts the bridge
 # service, then checks both directions. Prints a summary; exits non-zero on the first failure.
@@ -14,7 +15,9 @@ if [ ! -f /.dockerenv ]; then
   "${COMPOSE[@]}" up -d homeassistant dev >/dev/null
 fi
 LIGHT=${1:-${E2E_LIGHT:-light.kitchen}}
-FAVORITES=${2:-${E2E_FAVORITES:-light.kitchen,light.bedroom}}
+FAVORITES=${2:-${E2E_FAVORITES:-light.kitchen,light.bedroom,switch.coffee_maker,lock.front_door}}
+SWITCH=switch.coffee_maker
+LOCK=lock.front_door
 in_dev "$LIGHT" "$FAVORITES"
 pkg=com.venturewatch.companion
 export ANDROID_SERIAL=${ANDROID_SERIAL:-emulator-5554}
@@ -52,7 +55,8 @@ wait_until() {
   until "$@"; do [ $SECONDS -ge $end ] && return 1; sleep 0.5; done
 }
 
-light_state() { python3 "$S/ha_rest.py" GET "/api/states/$LIGHT" 2>/dev/null | jq -r .state || echo unknown; }
+state_of() { python3 "$S/ha_rest.py" GET "/api/states/$1" 2>/dev/null | jq -r .state || echo unknown; }
+light_state() { state_of "$LIGHT"; }
 
 # 1. Home Assistant
 if [ ! -s "$REPO_ROOT/ha-dev/.token" ]; then
@@ -105,6 +109,34 @@ shows() { r=$(e2e dump); [[ $r == *"$LIGHT:$now"* ]]; }
 wait_until 5 shows || fail "virtual watch shows $LIGHT $now ($r)"
 pass "watch toggle: $LIGHT $before -> $now in HA in $ms ms, and the watch shows it"
 python3 "$S/ha_rest.py" POST /api/services/light/toggle "{\"entity_id\": \"$LIGHT\"}" >/dev/null || true # put it back
+
+# 7. Switch: one press flips it in HA
+if [[ ,$FAVORITES, == *",$SWITCH,"* ]]; then
+  before=$(state_of $SWITCH)
+  e2e watch_toggle --es eid $SWITCH >/dev/null
+  sw_flipped() { now=$(state_of $SWITCH); [ "$now" != "$before" ]; }
+  wait_until 10 sw_flipped || fail "$SWITCH flipped in HA after one press (still $before)"
+  pass "switch: $SWITCH $before -> $now in HA after one press"
+  python3 "$S/ha_rest.py" POST /api/services/switch/toggle "{\"entity_id\": \"$SWITCH\"}" >/dev/null || true
+fi
+
+# 8. Lock: one press on a locked lock only asks; a second press unlocks; one press locks again
+if [[ ,$FAVORITES, == *",$LOCK,"* ]]; then
+  python3 "$S/ha_rest.py" POST /api/services/lock/lock "{\"entity_id\": \"$LOCK\"}" >/dev/null
+  shows_locked() { r=$(e2e dump); [[ $r == *"$LOCK:locked"* ]]; }
+  wait_until 10 shows_locked || fail "virtual watch shows $LOCK locked ($r)"
+  r=$(e2e watch_toggle --es eid $LOCK)
+  sleep 1
+  [ "$(state_of $LOCK)" = locked ] || fail "$LOCK stayed locked after one press"
+  r=$(e2e dump); [[ $r == *"confirm=$LOCK"* ]] || fail "virtual watch asks to press again ($r)"
+  e2e watch_toggle --es eid $LOCK >/dev/null
+  is_unlocked() { [ "$(state_of $LOCK)" = unlocked ]; }
+  wait_until 10 is_unlocked || fail "$LOCK unlocked after the second press (still $(state_of $LOCK))"
+  e2e watch_toggle --es eid $LOCK >/dev/null
+  is_locked() { [ "$(state_of $LOCK)" = locked ]; }
+  wait_until 10 is_locked || fail "$LOCK locked again with one press"
+  pass "lock: first press only asks, second press unlocks, one press locks again"
+fi
 
 trap - ERR
 summary

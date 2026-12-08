@@ -130,6 +130,8 @@ Pending pending[4];
 struct Entity {
   char eid[64];
   char name[20];
+  vw::Kind kind;
+  char st[12];  // locks: locked, unlocked, jammed, ... ("" when not sent)
   bool dim;
   bool known;  // a state has arrived
   bool on;
@@ -137,6 +139,12 @@ struct Entity {
 };
 Entity entities[kMaxEntities];
 size_t entityCount = 0;
+size_t sel = 0;  // the item the button acts on; a long press moves to the next one
+
+// Unlocking needs a second press within kConfirmMs (docs/protocol.md "cmd").
+constexpr uint32_t kConfirmMs = 5000;
+int confirmIdx = -1;
+uint32_t confirmUntil = 0;
 
 enum class CmdUi { None, Sending, NotSent };
 CmdUi cmdUi = CmdUi::None;
@@ -169,11 +177,13 @@ Screen currentScreen = Screen::Clock;
 bool unseenNotification = false;  // arrived since the Venture screen was last shown
 
 // Side button: a press waits kDoublePressMs for a second one. Two presses switch
-// screens; a single press toggles the first light.
+// screens; a single press toggles the selected item (a locked lock asks first);
+// a long press (AXP202 PEK, about 1.5 s) selects the next item.
 constexpr uint32_t kDoublePressMs = 500;
 bool pressPending = false;
 uint32_t firstPressAt = 0;
 void onButtonPress(const char* source);
+void onLongPress(const char* source);
 
 // Vibration: alternating on/off durations in ms, ended by 0.
 const uint16_t kVibNormal[] = {250, 0};
@@ -284,6 +294,8 @@ void sendHello() {
   JsonArray caps = doc["caps"].to<JsonArray>();
   caps.add("notify");
   caps.add("lights");
+  caps.add("switches");
+  caps.add("locks");
   caps.add("vibrate");
   sendTracked(doc, false);
 }
@@ -301,11 +313,25 @@ void requestToggle(const char* source) {
     Serial.println("EV cmd not sent: no lights yet");
     return;
   }
-  if (millis() - lastCmdAt < kCmdMinGapMs) return;  // §4: at most one cmd per 300 ms
+  if (sel >= entityCount) sel = 0;
+  const Entity& e = entities[sel];
+  if (vw::pressNeedsConfirm(e.kind, e.known, e.on) && (confirmIdx != static_cast<int>(sel) || millis() > confirmUntil)) {
+    confirmIdx = static_cast<int>(sel);
+    confirmUntil = millis() + kConfirmMs;
+    cmdUi = CmdUi::None;
+    Serial.printf("EV %s is locked: press again to unlock\n", e.eid);
+    dirty = true;
+    return;
+  }
+  confirmIdx = -1;
+  if (millis() - lastCmdAt < kCmdMinGapMs) {  // §4: at most one cmd per 300 ms
+    Serial.println("EV cmd not sent: less than 300 ms after the last one");
+    return;
+  }
   lastCmdAt = millis();
   JsonDocument doc;
   doc["t"] = "cmd";
-  doc["eid"] = entities[0].eid;
+  doc["eid"] = e.eid;
   doc["op"] = "toggle";
   sendTracked(doc, true);
   cmdUi = CmdUi::Sending;
@@ -401,8 +427,11 @@ const char* apply(const char* t, JsonDocument& doc) {
     }
     entityCount = 0;
     for (JsonObject item : items) {
-      if (strcmp(item["kind"], "light") != 0) continue;  // skip kinds we don't know
+      const vw::Kind kind = vw::kindFromString(item["kind"]);
+      if (kind == vw::Kind::Unknown) continue;  // skip kinds we don't know
       Entity& e = entities[entityCount++];
+      e.kind = kind;
+      e.st[0] = '\0';
       strlcpy(e.eid, item["eid"], sizeof(e.eid));
       toAscii(item["name"], e.name, sizeof(e.name));
       e.dim = item["dim"];
@@ -410,18 +439,23 @@ const char* apply(const char* t, JsonDocument& doc) {
       e.on = false;
       e.bri = -1;
     }
+    if (sel >= entityCount) sel = 0;
+    confirmIdx = -1;
     dirty = true;
     return nullptr;
   }
   if (strcmp(t, "state") == 0) {
     if (!doc["eid"].is<const char*>() || !doc["on"].is<bool>()) return kErrBadField;
     if (!doc["bri"].isNull() && (!doc["bri"].is<int>() || doc["bri"] < 0 || doc["bri"] > 100)) return kErrBadField;
+    if (!doc["st"].isNull() && !doc["st"].is<const char*>()) return kErrBadField;
     Entity* e = findEntity(doc["eid"]);
     if (!e) return nullptr;  // §4: unknown eid in state is acked ok and ignored
     e->known = true;
     e->on = doc["on"];
     e->bri = doc["bri"] | -1;
-    if (e == &entities[0] && cmdUi == CmdUi::Sending) cmdUi = CmdUi::None;
+    strlcpy(e->st, doc["st"] | "", sizeof(e->st));
+    if (e == &entities[sel] && cmdUi == CmdUi::Sending) cmdUi = CmdUi::None;
+    if (confirmIdx >= 0 && e == &entities[confirmIdx] && !e->on) confirmIdx = -1;  // no longer locked
     dirty = true;
     return nullptr;
   }
@@ -651,28 +685,37 @@ void renderVenture() {
   }
   screen.drawFastHLine(0, 178, 240, kGrey);
 
-  // 4. First light: name, then state with a filled (on) or hollow (off) circle.
+  // 4. Selected item: name and "2/3", then its state with a filled (on/locked) or hollow circle.
   screen.setFreeFont(&FreeSansBold12pt7b);
   screen.setTextColor(kWhite, kBlack);
   if (entityCount == 0) {
-    screen.drawString("No lights", 4, 196);
+    screen.drawString("Nothing chosen", 4, 196);
   } else {
-    const Entity& e = entities[0];
-    drawWrapped(e.name, 4, 182, 232, 26, 1);
+    if (sel >= entityCount) sel = 0;
+    const Entity& e = entities[sel];
+    if (entityCount > 1) {
+      snprintf(buf, sizeof(buf), "%u/%u", static_cast<unsigned>(sel + 1), static_cast<unsigned>(entityCount));
+      screen.setTextDatum(TR_DATUM);
+      screen.drawString(buf, 236, 182);
+      screen.setTextDatum(TL_DATUM);
+      drawWrapped(e.name, 4, 182, 184, 26, 1);
+    } else {
+      drawWrapped(e.name, 4, 182, 232, 26, 1);
+    }
     screen.setFreeFont(&FreeSansBold18pt7b);
-    if (cmdUi == CmdUi::NotSent) {
+    const bool confirming = confirmIdx == static_cast<int>(sel) && millis() <= confirmUntil;
+    if (confirming) {
       screen.setTextColor(kYellow, kBlack);
-      snprintf(buf, sizeof(buf), "Not sent");
+      snprintf(buf, sizeof(buf), "Press again");
+    } else if (cmdUi == CmdUi::NotSent) {
+      screen.setTextColor(kYellow, kBlack);
+      snprintf(buf, sizeof(buf), strcmp(cmdErr, "not_allowed") == 0 ? "Unlock off" : "Not sent");
     } else if (cmdUi == CmdUi::Sending) {
       snprintf(buf, sizeof(buf), "Sending...");
-    } else if (!e.known) {
-      snprintf(buf, sizeof(buf), "Unknown");
-    } else if (e.on && e.bri >= 0) {
-      snprintf(buf, sizeof(buf), "On %d%%", e.bri);
     } else {
-      snprintf(buf, sizeof(buf), e.on ? "On" : "Off");
+      vw::stateLabel(e.kind, e.known, e.on, e.bri, e.st[0] ? e.st : nullptr, buf, sizeof(buf));
     }
-    if (e.known && cmdUi == CmdUi::None) {
+    if (e.known && cmdUi == CmdUi::None && !confirming) {
       if (e.on) {
         screen.fillCircle(16, 223, 11, kYellow);
       } else {
@@ -833,11 +876,13 @@ void handleSerial() {
       printStatus();
     } else if (serialLine == "b") {
       onButtonPress("serial");  // like one side-button press
+    } else if (serialLine == "n") {
+      onLongPress("serial");  // like a long press
     } else if (serialLine == "d") {
       onButtonPress("serial");  // like a double press
       onButtonPress("serial");
     } else if (serialLine == "h") {
-      Serial.println("EV commands: t = toggle first light, b = button press, d = double press, s = screenshot, i = status");
+      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (next item), d = double press, s = screenshot, i = status");
     }
     serialLine = "";
   }
@@ -867,14 +912,37 @@ void runButtonTimer() {
     pressPending = false;
     requestToggle("button");
   }
+  if (confirmIdx >= 0 && millis() > confirmUntil) {  // "Press again" timed out
+    confirmIdx = -1;
+    Serial.println("EV unlock not confirmed");
+    dirty = true;
+  }
+}
+
+// Long press: on the clock, open the Venture screen; there, select the next item.
+void onLongPress(const char* source) {
+  pressPending = false;
+  if (currentScreen == Screen::Clock) {
+    switchScreen();
+    return;
+  }
+  if (entityCount == 0) return;
+  sel = (sel + 1) % entityCount;
+  confirmIdx = -1;
+  cmdUi = CmdUi::None;
+  Serial.printf("EV long press (%s): item %u of %u %s\n", source, static_cast<unsigned>(sel + 1),
+                static_cast<unsigned>(entityCount), entities[sel].eid);
+  dirty = true;
 }
 
 void pollButton() {
   if (!axpOk || digitalRead(kPinAxpIrq) != LOW) return;
   axp.readIRQ();
   const bool pressed = axp.isPEKShortPressIRQ();
+  const bool longPressed = axp.isPEKLongtPressIRQ();
   axp.clearIRQ();
   if (pressed) onButtonPress("button");
+  if (longPressed) onLongPress("button");
 }
 
 // ---- Setup --------------------------------------------------------------------
@@ -891,7 +959,7 @@ void setupPower() {
   axp.setPowerOutPut(AXP202_LDO2, AXP202_ON);
   axp.adc1Enable(AXP202_BATT_VOL_ADC1 | AXP202_BATT_CUR_ADC1, AXP202_ON);
   axp.enableIRQ(AXP202_ALL_IRQ, AXP202_OFF);
-  axp.enableIRQ(AXP202_PEK_SHORTPRESS_IRQ, AXP202_ON);
+  axp.enableIRQ(AXP202_PEK_SHORTPRESS_IRQ | AXP202_PEK_LONGPRESS_IRQ, AXP202_ON);
   axp.clearIRQ();
   pinMode(kPinAxpIrq, INPUT);  // open drain with an external pull-up
 }

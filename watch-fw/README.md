@@ -7,12 +7,14 @@ A small test firmware for the **LilyGO T-Watch 2020 V3**. It speaks the BLE prot
 - Advertises the service UUID as `VentureWatch-XXXX`, where XXXX is the last 2 bytes of the Bluetooth MAC. The name is in the scan response. The preferred MTU is 247.
 - `RX` (write and write without response), `TX` (notify) and `INFO` (read, `{"v":1,"fw":"0.1.0","bat":N}`, battery from the AXP202) work as the spec says. That includes frame reassembly, the hello handshake, acks, memory of the last 16 ids, `ping`/`pong`, and the 2 s timeout with 3 retries for its own `hello` and `cmd`.
 - Logs every reassembled message to serial at 115200 baud as `RX <json>`, every sent one as `TX <json>`, and everything else as `EV …`.
-- **Side button** (short press, through the AXP202 interrupt on GPIO 35):
-  - **Single press:** sends `cmd toggle` for the first light in the last `entities` list. It acts 0.5 s after the press, once it's clear that no second press is coming. Serial `t` sends the toggle at once, and serial `b` acts like one press.
+- **Lights, switches and locks:** the `entities` list can mix all three. The Venture screen shows one item at a time, the *selected* one, with its position (`2/3`).
+- **Side button** (through the AXP202 interrupt on GPIO 35):
+  - **Single press:** sends `cmd toggle` for the selected item. It acts 0.5 s after the press, once it's clear that no second press is coming. If the item is a **locked lock**, the first press only shows "Press again" and sends nothing. A second single press within 5 s unlocks it. Locking takes one press. Serial `t` acts on the selected item at once, and serial `b` acts like one press.
+  - **Long press** (about 1.5 s, the AXP202's long-press interrupt): on the clock screen, opens the Venture screen. On the Venture screen, selects the next item. Serial `n` does the same.
   - **Double press** (two presses within 0.5 s): switches between the clock screen and the Venture screen. Serial `d` does the same.
 - **Screens:** white and yellow on black, at most 4 items each.
   - **Clock** (the default): the time in bold at about 68 px, the date, the phone link (a filled or hollow circle plus words), and "New: <title>" while a notification is unseen.
-  - **Venture** (after a double press): clock, phone link, the newest notification, and the first light (name, then On/Off with a filled or hollow circle). A light changes on screen only when a `state` arrives. Until then it shows "Sending...", or "Not sent" if the phone refused or never answered.
+  - **Venture** (after a double press): clock, phone link, the newest notification, and the selected item: its name, then its state in words ("On 40%", "Off", "Locked", "Jammed"...) with a filled (on or locked) or hollow circle. An item changes on screen only when a `state` arrives. Until then it shows "Sending...", or "Not sent" if the phone refused or never answered. "Unlock off" means the phone has unlocking from the watch turned off.
 - **Vibration:** one 250 ms buzz for `prio` 1, and three 400 ms buzzes for `prio` 2.
 - **Serial `s`:** prints the screen buffer (base64 of run-length-encoded RGB332, under 1 s). `scripts/watch-screenshot.py` turns it into a PNG. The firmware draws into this buffer and copies it to the panel, so the PNG is exactly what the display shows.
 - **Disconnect reasons:** every disconnect is logged with its reason, for example `EV disconnect reason 0x213 (the phone disconnected)`. After connecting, the watch asks for a 4 s supervision timeout. See docs/ble.md, "When the host's Bluetooth is flaky".

@@ -10,6 +10,7 @@ import com.venturewatch.companion.bridge.LastNotification
 import com.venturewatch.companion.data.AndroidKeystoreKey
 import com.venturewatch.companion.data.EncryptedSecretStore
 import com.venturewatch.companion.data.FavoritesRepository
+import com.venturewatch.companion.data.LockSettings
 import com.venturewatch.companion.data.SecretStore
 import com.venturewatch.companion.data.SettingsRepository
 import com.venturewatch.companion.data.WatchSettingsRepository
@@ -41,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -84,6 +86,8 @@ class AppContainer(context: Context) {
     val bridgeStatus = BridgeStatus()
 
     val bridgeSettings = BridgeSettings(app.settingsStore)
+
+    val lockSettings = LockSettings(app.settingsStore)
 
     val haConnectionManager = HaConnectionManager(
         settingsRepository,
@@ -144,6 +148,7 @@ class AppContainer(context: Context) {
         onReady = { notificationForwarder.onWatchReady() },
         lightControl = lightsRepository,
         haConnected = { haClient.state.value == HaConnectionState.Connected },
+        allowUnlock = { lockSettings.allowWatchUnlock.first() },
         log = eventLog::log
     )
 

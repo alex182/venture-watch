@@ -25,7 +25,11 @@ data class LightUi(
     val isOn: Boolean,
     val dimmable: Boolean,
     /** 0-100 while on; null when off or not dimmable. */
-    val percent: Int?
+    val percent: Int?,
+    /** A door lock: [isOn] means locked and [lockState] is HA's state (locked, jammed, ...). */
+    val isLock: Boolean = false,
+    val lockState: String? = null,
+    val isSwitch: Boolean = false
 )
 
 sealed interface LightsMessage {
@@ -61,7 +65,19 @@ class LightsViewModel(
         settings,
         message
     ) { all, favIds, conn, s, msg ->
-        val favs = favIds.map { id -> all[id]?.let(::toUi) ?: LightUi(id, id, false, false, false, false, null) }
+        val favs = favIds.map { id ->
+            all[id]?.let(::toUi) ?: LightUi(
+                id,
+                id,
+                false,
+                false,
+                false,
+                false,
+                null,
+                isLock = id.startsWith("lock."),
+                isSwitch = id.startsWith("switch.")
+            )
+        }
         val others = all.values.filter { it.entityId !in favIds }.sortedBy { it.displayName.lowercase() }.map(::toUi)
         LightsUiState(
             configured = s.baseUrl.isNotEmpty() && s.hasToken,
@@ -77,9 +93,12 @@ class LightsViewModel(
         name = e.displayName,
         known = true,
         available = e.isAvailable,
-        isOn = e.isOn,
-        dimmable = e.isDimmable,
-        percent = if (e.isOn) LightsRepository.percentOf(e) else null
+        isOn = if (e.isLock) e.isLocked else e.isOn,
+        dimmable = !e.isLock && e.isDimmable,
+        percent = if (!e.isLock && e.isOn) LightsRepository.percentOf(e) else null,
+        isLock = e.isLock,
+        lockState = if (e.isLock) e.state else null,
+        isSwitch = e.domain == "switch"
     )
 
     private fun nameOf(id: String) = lights.lights.value[id]?.displayName ?: id
@@ -99,7 +118,15 @@ class LightsViewModel(
         }
     }
 
-    fun toggle(id: String) = run(id) { lights.toggle(id) }
+    /** Lights toggle; a locked lock unlocks and any other lock state locks. */
+    fun toggle(id: String) = run(id) {
+        val e = lights.lights.value[id]
+        when {
+            e?.isLock != true -> lights.toggle(id)
+            e.isLocked -> lights.unlock(id)
+            else -> lights.lock(id)
+        }
+    }
 
     fun setPercent(id: String, percent: Int) = run(id) { lights.setBrightnessPercent(id, percent) }
 

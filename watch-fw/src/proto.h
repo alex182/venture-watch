@@ -86,4 +86,15 @@ class IdMemory {
 // '?', control characters a space. Always NUL-terminates; cuts at outSize − 1.
 void toAscii(const char* in, char* out, size_t outSize);
 
+// Entity kinds from `entities` (docs/protocol.md). Unknown kinds are skipped.
+enum class Kind : uint8_t { Unknown, Light, Switch, Lock };
+Kind kindFromString(const char* s);
+
+// The words shown for an item's state, e.g. "On 40%", "Off", "Locked", "Jammed".
+// `st` is the lock state from `state` (may be null). Writes into buf and returns it.
+const char* stateLabel(Kind kind, bool known, bool on, int bri, const char* st, char* buf, size_t n);
+
+// A press on a locked lock only arms a confirmation; the second press unlocks.
+inline bool pressNeedsConfirm(Kind kind, bool known, bool on) { return kind == Kind::Lock && known && on; }
+
 }  // namespace vw

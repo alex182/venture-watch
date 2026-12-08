@@ -17,14 +17,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * Current state of every `light.*` entity, from `get_states` on each (re)connect and
+ * Current state of every `light.*`, `switch.*` and `lock.*` entity, from `get_states` on each (re)connect and
  * `state_changed` events after that. The UI and the watch only ever show this state
  * (no optimistic updates). Shared by the Lights screen (T7) and the watch pipeline (T13).
  */
 class LightsRepository(
     private val client: HaWebSocketClient,
     private val scope: CoroutineScope,
-    /** Each light `state_changed` from HA, summarized (T14 log). */
+    /** Each light or lock `state_changed` from HA, summarized (T14 log). */
     private val onEvent: (String) -> Unit = {}
 ) : LightControl {
     private val _lights = MutableStateFlow<Map<String, EntityState>>(emptyMap())
@@ -34,11 +34,12 @@ class LightsRepository(
         scope.launch {
             client.subscribeEvents("state_changed").collect { event ->
                 val change = event.asStateChanged() ?: return@collect
-                if (!change.entityId.startsWith("light.")) return@collect
+                if (!isControllable(change.entityId)) return@collect
                 val new = change.newState
                 onEvent(
                     "HA event: ${change.entityId} " + when {
                         new == null -> "removed"
+                        new.isLock -> new.state
                         new.isOn -> "on" + (percentOf(new)?.let { " $it%" } ?: "")
                         else -> new.state
                     }
@@ -57,18 +58,23 @@ class LightsRepository(
 
     suspend fun refresh() {
         runCatching { client.getStates() }.onSuccess { all ->
-            _lights.value = all.filter { it.entityId.startsWith("light.") }.associateBy { it.entityId }
+            _lights.value = all.filter { isControllable(it.entityId) }.associateBy { it.entityId }
         }
     }
 
     override suspend fun toggle(entityId: String) =
-        client.callService("light", "toggle", target = ServiceTarget(entityId))
+        client.callService(domainOf(entityId), "toggle", target = ServiceTarget(entityId))
+
+    override suspend fun lock(entityId: String) = client.callService("lock", "lock", target = ServiceTarget(entityId))
+
+    override suspend fun unlock(entityId: String) =
+        client.callService("lock", "unlock", target = ServiceTarget(entityId))
 
     override suspend fun turnOn(entityId: String) =
-        client.callService("light", "turn_on", target = ServiceTarget(entityId))
+        client.callService(domainOf(entityId), "turn_on", target = ServiceTarget(entityId))
 
     override suspend fun turnOff(entityId: String) =
-        client.callService("light", "turn_off", target = ServiceTarget(entityId))
+        client.callService(domainOf(entityId), "turn_off", target = ServiceTarget(entityId))
 
     /** HA's `brightness_pct` 0 also turns the light off. */
     override suspend fun setBrightnessPercent(entityId: String, percent: Int) = client.callService(
@@ -79,6 +85,14 @@ class LightsRepository(
     )
 
     companion object {
+        /** Domains the app shows and controls: lights, switches and door locks. */
+        val DOMAINS = setOf("light", "switch", "lock")
+
+        /** `light`, `switch` or `lock`: also the HA service domain for toggle / turn_on / turn_off. */
+        fun domainOf(entityId: String) = entityId.substringBefore('.')
+
+        fun isControllable(entityId: String) = entityId.substringBefore('.') in DOMAINS
+
         fun percentOf(state: EntityState): Int? = state.brightness?.let(Brightness::haToPercent)
     }
 }

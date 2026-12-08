@@ -124,3 +124,11 @@ The watch shows the time Home Assistant fired the event, not the time the notifi
 If the watch isn't connected, the app keeps notifications and sends them, oldest first, as soon as the watch reconnects. It keeps up to 20, for 30 minutes by default. You can change the time in the app under **Settings → Watch notifications**. Older ones are dropped. The queue survives an app restart.
 
 The app has to be running to receive events. Turn on **Keep the watch connected** on the app's Home tab, so it stays connected in the background. **Settings → Watch notifications → Also show on this phone** also shows each notification as a normal phone notification.
+
+## Lights, switches and locks
+
+In the app's **Lights** tab you can put lights (`light.*`), switches (`switch.*`) and door locks (`lock.*`) on the watch, up to 8 in total. The app calls `light.toggle` and `switch.toggle` / `turn_on` / `turn_off`, and `lock.lock` / `lock.unlock`. Your token's user needs permission for those.
+
+Unlocking from the watch takes two presses: the first shows "Press again", and a second within 5 seconds unlocks. Locking takes one press. To allow only locking from the watch, turn off **Settings → Locks → Allow unlocking from the watch**. Locks that need a code in Home Assistant aren't supported yet: the watch shows "Not sent".
+
+The dev Home Assistant has a fake **Front Door** lock and a fake **Coffee Maker** switch for testing (`ha-dev/config/template.yaml`).

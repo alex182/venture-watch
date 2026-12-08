@@ -7,3 +7,8 @@ bedroom_power:
   name: Bedroom power
 porch_power:
   name: Porch power
+front_door_locked:
+  name: Front door locked
+  initial: true
+coffee_maker_power:
+  name: Coffee maker power

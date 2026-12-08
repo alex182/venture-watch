@@ -1,7 +1,10 @@
 package com.venturewatch.companion
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -39,6 +42,8 @@ class NavigationAccessibilityTest {
         rule.enableAccessibilityChecks()
     }
 
+    private val isTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
     private fun heading(text: String) = rule.onAllNodesWithText(text).filter(isHeading()).onFirst()
 
     @Test
@@ -46,8 +51,8 @@ class NavigationAccessibilityTest {
         rule.setContent { VentureTheme { VentureApp() } }
         heading("Home").assertIsDisplayed()
         for (tab in tabs.reversed()) {
-            // Nav tabs are the selectable nodes with this label.
-            val navItem = rule.onAllNodesWithText(tab).filter(isSelectable()).onFirst()
+            // Nav tabs have the Tab role; the Log screen's "Watch" filter chip is selectable too.
+            val navItem = rule.onAllNodesWithText(tab).filter(isSelectable() and isTab).onFirst()
             navItem.assertHeightIsAtLeast(56.dp)
             navItem.performClick()
             heading(tab).assertIsDisplayed()

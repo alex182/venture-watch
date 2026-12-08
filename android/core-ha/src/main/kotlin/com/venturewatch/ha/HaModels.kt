@@ -17,6 +17,14 @@ data class EntityState(
     val supportedColorModes: List<String>
 ) {
     val isOn: Boolean get() = state == "on"
+
+    /** `light`, `lock`, ... */
+    val domain: String get() = entityId.substringBefore('.')
+
+    val isLock: Boolean get() = domain == "lock"
+
+    /** Locks: only "locked" counts; jammed, open or moving is not locked. */
+    val isLocked: Boolean get() = state == "locked"
     val isAvailable: Boolean get() = state != "unavailable" && state != "unknown"
 
     /** Any color mode other than on/off implies brightness control. */

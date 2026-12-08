@@ -115,7 +115,8 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                         "ha=${container.haClient.state.value} link=$link " +
                             "bridge=${container.bridgeStatus.running.value} " +
                             "notifications=${w.notifications.map { it.title }} " +
-                            "states=${w.states.values.map { "${it.eid}:${if (it.on) "on" else "off"}" }}"
+                            "states=${w.states.values.map { "${it.eid}:${it.st ?: if (it.on) "on" else "off"}" }} " +
+                            "confirm=${w.confirmUnlock}"
                     }
 
                     else -> "unknown op"

@@ -28,6 +28,9 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
@@ -285,9 +288,22 @@ private fun MessageCard(message: LightsMessage, dismiss: () -> Unit) {
 @Composable
 private fun stateText(light: LightUi): String = when {
     !light.known -> stringResource(R.string.lights_state_unknown)
+
     !light.available -> stringResource(R.string.lights_state_unavailable)
+
+    light.isLock -> when (light.lockState) {
+        "locked" -> stringResource(R.string.locks_state_locked)
+        "locking" -> stringResource(R.string.locks_state_locking)
+        "unlocking" -> stringResource(R.string.locks_state_unlocking)
+        "jammed" -> stringResource(R.string.locks_state_jammed)
+        "open" -> stringResource(R.string.locks_state_open)
+        else -> stringResource(R.string.locks_state_unlocked)
+    }
+
     light.isOn && light.percent != null -> stringResource(R.string.lights_state_on_percent, light.percent)
+
     light.isOn -> stringResource(R.string.lights_state_on)
+
     else -> stringResource(R.string.lights_state_off)
 }
 
@@ -364,7 +380,12 @@ private fun LightCard(
                 // Large text needs the width; Move up/down do the same job as dragging.
                 if (LocalDensity.current.fontScale <= LARGE_TEXT_FONT_SCALE) dragHandle?.invoke()
                 Icon(
-                    Icons.Outlined.Lightbulb,
+                    when {
+                        light.isSwitch -> Icons.Outlined.PowerSettingsNew
+                        !light.isLock -> Icons.Outlined.Lightbulb
+                        light.isOn -> Icons.Outlined.Lock
+                        else -> Icons.Outlined.LockOpen
+                    },
                     contentDescription = null,
                     tint = if (light.isOn) VentureColors.Warning else VentureColors.OnSurfaceVariant,
                     modifier = Modifier.size(32.dp)

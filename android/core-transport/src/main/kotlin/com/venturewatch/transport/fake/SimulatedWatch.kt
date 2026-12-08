@@ -39,7 +39,10 @@ data class VirtualWatchState(
     /** Entity with a command in flight; its state on screen does not change until a `state` arrives. */
     val sending: String? = null,
     /** Result of the last command, for the user ("Not sent: ha_offline"). */
-    val lastCommand: String? = null
+    val lastCommand: String? = null,
+    /** A locked lock whose button was pressed once: a second press before [confirmUntilMs] unlocks it. */
+    val confirmUnlock: String? = null,
+    val confirmUntilMs: Long = 0
 ) {
     /** Local time on the watch now, in epoch seconds, or null before the first `time`. */
     fun localEpochSeconds(nowMs: Long): Long? =
@@ -91,7 +94,12 @@ class SimulatedWatch(
                 _state.update { it.copy(phoneName = msg.name) }
                 scope.launch {
                     ch.send(
-                        Hello(0, v = ProtocolVersion.CURRENT, name = name, caps = listOf("notify", "lights", "vibrate"))
+                        Hello(
+                            0,
+                            v = ProtocolVersion.CURRENT,
+                            name = name,
+                            caps = listOf("notify", "lights", "switches", "locks", "vibrate")
+                        )
                     )
                 }
             }
@@ -114,7 +122,7 @@ class SimulatedWatch(
             }
 
             is Entities -> {
-                val items = msg.items.filter { it.kind == EntityInfo.KIND_LIGHT }
+                val items = msg.items.filter { it.kind in SUPPORTED_KINDS }
                 val ids = items.map { it.eid }.toSet()
                 _state.update { s -> s.copy(entities = items, states = s.states.filterKeys { it in ids }) }
                 ch.respond(msg, ok = true)
@@ -154,7 +162,26 @@ class SimulatedWatch(
 
     // --- Buttons on the watch -------------------------------------------------
 
-    fun toggle(eid: String) = command(Command(0, eid, CommandOp.Toggle))
+    /**
+     * The button. On a locked lock the first press only asks "Press again to unlock"; a second
+     * press within [CONFIRM_MS] sends the command (docs/protocol.md: unlocking needs a confirmation).
+     */
+    fun toggle(eid: String) {
+        val s = _state.value
+        val isLock = s.entities.firstOrNull { it.eid == eid }?.kind == EntityInfo.KIND_LOCK
+        val locked = s.states[eid]?.on == true
+        if (isLock && locked) {
+            val now = clockMs()
+            if (s.confirmUnlock != eid || now > s.confirmUntilMs) {
+                _state.update {
+                    it.copy(confirmUnlock = eid, confirmUntilMs = now + CONFIRM_MS, lastCommand = PRESS_AGAIN)
+                }
+                return
+            }
+        }
+        _state.update { it.copy(confirmUnlock = null) }
+        command(Command(0, eid, CommandOp.Toggle))
+    }
 
     /** [up]: next 10% step up, else down; down from 10% turns the light off. */
     fun stepBrightness(eid: String, up: Boolean) {
@@ -182,6 +209,7 @@ class SimulatedWatch(
                     sending = if (result == SendResult.Ok) s.sending else null,
                     lastCommand = when (result) {
                         SendResult.Ok -> "Sent"
+                        is SendResult.Rejected if result.err == Ack.ERR_NOT_ALLOWED -> UNLOCK_OFF
                         is SendResult.Rejected -> "Not sent: ${result.err ?: "rejected"}"
                         SendResult.TimedOut -> "Not sent: no answer"
                         SendResult.NotConnected -> "Not sent: not connected"
@@ -194,5 +222,9 @@ class SimulatedWatch(
     companion object {
         const val MAX_NOTIFICATIONS = 5
         const val STEP = 10
+        const val CONFIRM_MS = 5_000L
+        val SUPPORTED_KINDS = setOf(EntityInfo.KIND_LIGHT, EntityInfo.KIND_SWITCH, EntityInfo.KIND_LOCK)
+        const val PRESS_AGAIN = "Press again to unlock"
+        const val UNLOCK_OFF = "Unlocking from the watch is off in the phone app"
     }
 }

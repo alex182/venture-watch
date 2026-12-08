@@ -16,6 +16,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -39,7 +40,7 @@ class FakeWatchTransportTest {
         val s = t.state.value as WatchLinkState.Connected
         assertEquals("Virtual Watch", s.info.name)
         assertEquals(1, s.info.protocolVersion)
-        assertEquals(listOf("notify", "lights", "vibrate"), s.info.caps)
+        assertEquals(listOf("notify", "lights", "switches", "locks", "vibrate"), s.info.caps)
         assertEquals("Venture Phone", t.watch.state.value.phoneName)
         t.disconnect()
         assertEquals(WatchLinkState.Disconnected, t.state.value)
@@ -94,6 +95,45 @@ class FakeWatchTransportTest {
         t.watch.toggle("light.gone")
         runCurrent()
         assertEquals("Not sent: unknown_entity", t.watch.state.value.lastCommand)
+    }
+
+    @Test
+    fun unlockingNeedsASecondPressButLockingDoesNot() = runTest {
+        val t = transport()
+        t.connect(WatchTarget.Virtual)
+        val front = EntityInfo("lock.front", "Front Door", EntityInfo.KIND_LOCK, dim = false)
+        val coffee = EntityInfo("switch.coffee", "Coffee", EntityInfo.KIND_SWITCH, dim = false)
+        t.send(Entities(0, listOf(front, coffee)))
+        assertEquals(listOf(front, coffee), t.watch.state.value.entities)
+        t.send(StateUpdate(0, "lock.front", on = true, st = StateUpdate.LOCK_LOCKED))
+        val got = mutableListOf<Command>()
+        backgroundScope.launch {
+            t.incoming.collect {
+                got += it as Command
+                t.respond(it, true)
+            }
+        }
+        t.watch.toggle("lock.front")
+        runCurrent()
+        assertEquals(emptyList<Command>(), got)
+        assertEquals(SimulatedWatch.PRESS_AGAIN, t.watch.state.value.lastCommand)
+        assertEquals("lock.front", t.watch.state.value.confirmUnlock)
+
+        advanceTimeBy(SimulatedWatch.CONFIRM_MS + 1) // too late: asks again
+        t.watch.toggle("lock.front")
+        runCurrent()
+        assertEquals(emptyList<Command>(), got)
+
+        t.watch.toggle("lock.front") // in time: sent
+        runCurrent()
+        assertEquals(listOf("lock.front"), got.map { it.eid })
+        assertEquals(null, t.watch.state.value.confirmUnlock)
+
+        t.send(StateUpdate(0, "lock.front", on = false, st = StateUpdate.LOCK_UNLOCKED))
+        t.watch.toggle("lock.front") // unlocked: one press locks
+        t.watch.toggle("switch.coffee") // switches: one press
+        runCurrent()
+        assertEquals(listOf("lock.front", "lock.front", "switch.coffee"), got.map { it.eid })
     }
 
     @Test
