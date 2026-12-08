@@ -25,6 +25,7 @@ cd docker
 docker compose exec -w /workspace/android dev ./gradlew build                        # compile, unit tests, ktlint
 docker compose exec -w /workspace/android dev ./gradlew :app:connectedDebugAndroidTest # UI + accessibility tests on the emulator
 docker compose exec -w /workspace/android dev ./gradlew ktlintFormat                 # fix formatting
+docker compose exec -w /workspace/android dev ./gradlew :core-ha:integrationTest     # live tests against the dev Home Assistant
 ```
 
 The UI is dark-only and built for low vision. The rules are in the tickets' section 0: 7:1 text contrast, text at least 18sp, touch targets at least 56dp, TalkBack labels, and working at 200% font size. A unit test checks every color pair (`ContrastTest`). The emulator UI tests run with Compose accessibility checks on, at normal and 200% font size. When the font scale is above 1.3, the bottom bar becomes a single **Menu** button.

@@ -25,3 +25,20 @@ dependencies {
     testImplementation(libs.turbine)
     testImplementation(libs.mockwebserver)
 }
+
+// Live tests against the dev Home Assistant (T2) are kept out of `test`/`build`.
+// Run: ./gradlew :core-ha:integrationTest   (needs HA_URL and ../ha-dev/.token; skipped otherwise)
+tasks.test {
+    filter { excludeTestsMatching("*IntegrationTest") }
+}
+
+val haTokenFile = rootProject.layout.projectDirectory.file("../ha-dev/.token").asFile.absolutePath
+val integrationTest by tasks.registering(Test::class) {
+    description = "Runs tests against the live dev Home Assistant."
+    group = "verification"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    filter { includeTestsMatching("*IntegrationTest") }
+    environment("HA_TOKEN_FILE", haTokenFile)
+    outputs.upToDateWhen { false }
+}

@@ -1,0 +1,79 @@
+package com.venturewatch.ha
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+
+/** The subset of an HA entity state the app needs (lights). */
+data class EntityState(
+    val entityId: String,
+    val state: String,
+    val friendlyName: String?,
+    /** 0-255 when on and dimmable, otherwise null. */
+    val brightness: Int?,
+    val supportedColorModes: List<String>
+) {
+    val isOn: Boolean get() = state == "on"
+    val isAvailable: Boolean get() = state != "unavailable" && state != "unknown"
+
+    /** Any color mode other than on/off implies brightness control. */
+    val isDimmable: Boolean get() = supportedColorModes.any { it != "onoff" && it != "unknown" }
+
+    val displayName: String get() = friendlyName ?: entityId
+
+    companion object {
+        fun fromJson(obj: JsonObject): EntityState? {
+            val id = obj["entity_id"].string() ?: return null
+            val attrs = obj["attributes"] as? JsonObject ?: JsonObject(emptyMap())
+            return EntityState(
+                entityId = id,
+                state = obj["state"].string() ?: "unknown",
+                friendlyName = attrs["friendly_name"].string(),
+                brightness = (attrs["brightness"] as? JsonPrimitive)?.let {
+                    it.intOrNull
+                        ?: it.contentOrNull?.toDoubleOrNull()?.toInt()
+                },
+                supportedColorModes = (attrs["supported_color_modes"] as? JsonArray)
+                    ?.mapNotNull { it.string() } ?: emptyList()
+            )
+        }
+    }
+}
+
+/** An HA event as delivered by `subscribe_events`. */
+data class HaEvent(val eventType: String, val data: JsonObject, val timeFired: String?)
+
+data class StateChanged(val entityId: String, val oldState: EntityState?, val newState: EntityState?)
+
+/** Parses a `state_changed` event; null for other events or malformed data. */
+fun HaEvent.asStateChanged(): StateChanged? {
+    if (eventType != "state_changed") return null
+    val id = data["entity_id"].string() ?: return null
+    return StateChanged(
+        entityId = id,
+        oldState = (data["old_state"] as? JsonObject)?.let(EntityState::fromJson),
+        newState = (data["new_state"] as? JsonObject)?.let(EntityState::fromJson)
+    )
+}
+
+/** `target` of a `call_service` command. */
+data class ServiceTarget(val entityIds: List<String>) {
+    constructor(vararg ids: String) : this(ids.toList())
+}
+
+/** HA answered a command with `success: false`. [code] is HA's error code, e.g. `not_found`. */
+class HaCommandException(val code: String, message: String) : Exception("$code: $message")
+
+/** The command could not be sent because the client is not connected and authenticated. */
+class HaNotConnectedException : Exception("Home Assistant is not connected")
+
+internal fun kotlinx.serialization.json.JsonElement?.string(): String? = (this as? JsonPrimitive)?.takeIf {
+    it.isString
+}?.content
+
+internal fun kotlinx.serialization.json.JsonElement?.bool(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
+
+internal fun kotlinx.serialization.json.JsonElement?.int(): Int? = (this as? JsonPrimitive)?.intOrNull
