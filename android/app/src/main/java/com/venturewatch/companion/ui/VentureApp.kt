@@ -80,8 +80,7 @@ import com.venturewatch.companion.ui.theme.MinTouchTarget
 import com.venturewatch.companion.ui.theme.VentureColors
 import com.venturewatch.companion.ui.watch.VirtualWatchActions
 import com.venturewatch.companion.ui.watch.VirtualWatchContent
-import com.venturewatch.companion.ui.watch.WatchActions
-import com.venturewatch.companion.ui.watch.WatchContent
+import com.venturewatch.companion.ui.watch.WatchRoute
 
 enum class Destination(
     val route: String,
@@ -156,20 +155,7 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
             }
             composable(Destination.Watch.route) {
                 val container = (LocalContext.current.applicationContext as VentureApplication).container
-                val wm = container.watchManager
-                val link by wm.state.collectAsStateWithLifecycle()
-                val kind by wm.kind.collectAsStateWithLifecycle()
-                WatchContent(
-                    link = link,
-                    kind = kind,
-                    showDebug = BuildConfig.DEBUG,
-                    actions = WatchActions(
-                        connect = wm::connect,
-                        disconnect = wm::disconnect,
-                        selectKind = wm::select,
-                        openVirtualWatch = { navController.navigate(VIRTUAL_WATCH_ROUTE) }
-                    )
-                )
+                WatchRoute(container, onOpenVirtualWatch = { navController.navigate(VIRTUAL_WATCH_ROUTE) })
             }
             if (BuildConfig.DEBUG) {
                 composable(VIRTUAL_WATCH_ROUTE) {

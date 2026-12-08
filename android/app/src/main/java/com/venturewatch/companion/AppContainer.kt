@@ -13,11 +13,13 @@ import com.venturewatch.companion.data.WatchSettingsRepository
 import com.venturewatch.companion.ha.HaConnectionManager
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.companion.ui.settings.ApiChecker
-import com.venturewatch.companion.watch.BluetoothNotAvailableTransport
 import com.venturewatch.companion.watch.WatchManager
 import com.venturewatch.companion.watch.WatchSync
 import com.venturewatch.ha.HaRestClient
 import com.venturewatch.ha.HaWebSocketClient
+import com.venturewatch.transport.ble.AndroidGattFactory
+import com.venturewatch.transport.ble.BleScanner
+import com.venturewatch.transport.ble.BleWatchTransport
 import com.venturewatch.transport.fake.FakeWatchTransport
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -61,11 +63,20 @@ class AppContainer(context: Context) {
     /** The in-process virtual watch (debug builds; T9). */
     val virtualWatch = FakeWatchTransport(appScope)
 
+    val bleScanner = BleScanner(app)
+
+    val bleTransport = BleWatchTransport(
+        appScope,
+        AndroidGattFactory(app),
+        onEvent = { android.util.Log.i("VentureBle", it.toString()) },
+        onLog = { android.util.Log.i("VentureBle", it) }
+    )
+
     val watchManager = WatchManager(
         appScope,
         watchSettings,
         virtual = virtualWatch,
-        bluetooth = BluetoothNotAvailableTransport(),
+        bluetooth = bleTransport,
         defaultKind = watchSettings.default
     )
 

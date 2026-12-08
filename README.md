@@ -45,6 +45,7 @@ scripts/emu-create.sh && scripts/emu-start.sh   # headless; boots in about 30 s
 scripts/emu-screenshot.sh > shot.png
 scripts/app-install.sh                          # build and install the debug APK
 scripts/app-configure.sh                        # point the debug app at the dev HA (token pushed as a file)
+scripts/watch-sim.sh                            # simulated BLE watch on the emulator's radio (docs/ble.md)
 scripts/emu-stop.sh
 ```
 

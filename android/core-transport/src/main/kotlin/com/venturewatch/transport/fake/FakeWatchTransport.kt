@@ -1,18 +1,16 @@
 package com.venturewatch.transport.fake
 
-import com.venturewatch.protocol.Hello
 import com.venturewatch.protocol.WatchGatt
 import com.venturewatch.protocol.WatchMessage
 import com.venturewatch.transport.HandshakeResult
 import com.venturewatch.transport.LinkEvent
 import com.venturewatch.transport.MessageChannel
+import com.venturewatch.transport.PhoneSession
 import com.venturewatch.transport.SendResult
 import com.venturewatch.transport.WatchInfo
 import com.venturewatch.transport.WatchLinkState
 import com.venturewatch.transport.WatchTarget
 import com.venturewatch.transport.WatchTransport
-import com.venturewatch.transport.phoneHandshake
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -57,21 +55,10 @@ class FakeWatchTransport(
             _state.value = WatchLinkState.Connecting
             val connScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
             val pipe = FramePipe(connScope, faults, mtu)
-            val channel = MessageChannel(pipe.phone, connScope, ackTimeoutMs = ackTimeoutMs, onEvent = onEvent)
+            val session = PhoneSession(pipe.phone, connScope, _incoming, ackTimeoutMs, onEvent)
             watch.attach(pipe.watch, connScope)
-            conn = Connection(connScope, pipe, channel)
-            val theirHello = CompletableDeferred<Hello>()
-            connScope.launch {
-                channel.incoming.collect { msg ->
-                    if (msg is Hello) {
-                        channel.respond(msg, ok = true)
-                        theirHello.complete(msg)
-                    } else {
-                        _incoming.send(msg)
-                    }
-                }
-            }
-            when (val r = channel.phoneHandshake(theirHello)) {
+            conn = Connection(connScope, pipe, session.channel)
+            when (val r = session.handshake()) {
                 is HandshakeResult.Ok -> _state.value = WatchLinkState.Connected(
                     WatchInfo(r.watch.name, r.watch.v, watch.firmware, watch.battery, r.watch.caps)
                 )

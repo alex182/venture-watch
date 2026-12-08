@@ -18,6 +18,9 @@ sealed interface WatchLinkState {
 
     data object Connecting : WatchLinkState
 
+    /** Android is asking the user to confirm pairing (a "Pairing request" notification or dialog). */
+    data object Pairing : WatchLinkState
+
     /** The hello handshake is done; messages can flow. */
     data class Connected(val info: WatchInfo) : WatchLinkState
 

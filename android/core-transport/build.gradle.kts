@@ -20,6 +20,8 @@ android {
 
 dependencies {
     api(project(":core-protocol"))
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.kotlinx.serialization.json)
     api(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)

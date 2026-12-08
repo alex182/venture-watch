@@ -16,6 +16,8 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.venturewatch.companion.data.TransportKind
 import com.venturewatch.companion.ui.theme.VentureTheme
+import com.venturewatch.companion.ui.watch.BleUi
+import com.venturewatch.companion.ui.watch.ScanUi
 import com.venturewatch.companion.ui.watch.VirtualWatchActions
 import com.venturewatch.companion.ui.watch.VirtualWatchContent
 import com.venturewatch.companion.ui.watch.WatchActions
@@ -26,6 +28,7 @@ import com.venturewatch.protocol.StateUpdate
 import com.venturewatch.protocol.Time
 import com.venturewatch.transport.WatchInfo
 import com.venturewatch.transport.WatchLinkState
+import com.venturewatch.transport.ble.ScanHit
 import com.venturewatch.transport.fake.VirtualWatchState
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -76,6 +79,61 @@ class WatchScreenTest {
         content { WatchContent(WatchLinkState.Failed("No answer."), TransportKind.Bluetooth, false, WatchActions()) }
         rule.onNodeWithText("Could not connect. No answer.").assertExists()
         rule.onNodeWithText("Testing (debug build only)").assertDoesNotExist()
+    }
+
+    @Test
+    fun bluetoothAsksForPermissionWithAReason() {
+        var asked = false
+        content {
+            WatchContent(
+                WatchLinkState.Disconnected,
+                TransportKind.Bluetooth,
+                false,
+                WatchActions(requestPermission = { asked = true }),
+                ble = BleUi(permissionGranted = false, permissionDenied = true)
+            )
+        }
+        rule.onNodeWithText("It does not use your location", substring = true).assertExists()
+        rule.onNodeWithText("Allow Bluetooth").assertHeightIsAtLeast(56.dp).performClick()
+        assertEquals(true, asked)
+        rule.onNodeWithText("Open app settings").assertExists()
+    }
+
+    @Test
+    fun scanResultsAreLargeLabelledButtons() {
+        val picked = mutableListOf<ScanHit>()
+        val hit = ScanHit("F0:F1:F2:F3:F4:F5", "Venture Watch", -52)
+        content(fontScale = 2f) {
+            WatchContent(
+                WatchLinkState.Disconnected,
+                TransportKind.Bluetooth,
+                false,
+                WatchActions(connectTo = { picked += it }),
+                ble = BleUi(permissionGranted = true),
+                scan = ScanUi(scanning = true, hits = listOf(hit))
+            )
+        }
+        rule.onNodeWithText("Searching for watches…").assertExists()
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Connect to Venture Watch"))
+        rule.onNodeWithText("Strong signal (-52 dBm)", substring = true).assertExists()
+        rule.onNodeWithText("Connect to Venture Watch").performClick()
+        assertEquals(listOf(hit), picked)
+    }
+
+    @Test
+    fun bluetoothOffAndPairingAreSpelledOut() {
+        content {
+            WatchContent(
+                WatchLinkState.Pairing,
+                TransportKind.Bluetooth,
+                false,
+                WatchActions(),
+                ble = BleUi(permissionGranted = true, bluetoothOn = false)
+            )
+        }
+        rule.onNodeWithText("Confirm pairing", substring = true).assertExists()
+        rule.onNodeWithText("Bluetooth is off.").assertExists()
+        rule.onNodeWithText("Turn on Bluetooth").assertExists()
     }
 
     private val watchState = VirtualWatchState(

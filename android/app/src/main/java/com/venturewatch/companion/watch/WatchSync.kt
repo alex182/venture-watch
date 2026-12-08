@@ -1,12 +1,17 @@
 package com.venturewatch.companion.watch
 
+import android.util.Log
 import com.venturewatch.companion.data.FavoritesRepository
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.ha.EntityState
+import com.venturewatch.protocol.Ack
+import com.venturewatch.protocol.Command
 import com.venturewatch.protocol.Entities
 import com.venturewatch.protocol.EntityInfo
+import com.venturewatch.protocol.Notify
 import com.venturewatch.protocol.StateUpdate
 import com.venturewatch.protocol.Time
+import com.venturewatch.transport.SendResult
 import com.venturewatch.transport.WatchLinkState
 import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +38,18 @@ class WatchSync(
     private val tzOffsetMin: (Long) -> Int = { TimeZone.getDefault().getOffset(it) / 60_000 }
 ) {
     fun start() {
+        scope.launch {
+            // Commands are handled in T13; until then answer "busy" so the watch is not left waiting.
+            watch.incoming.collect { msg ->
+                Log.i(
+                    TAG,
+                    "from watch: ${msg::class.simpleName} ${(msg as? Command)?.let {
+                        "${it.op} ${it.eid}"
+                    } ?: ""}"
+                )
+                watch.respond(msg, ok = false, err = Ack.ERR_BUSY)
+            }
+        }
         scope.launch {
             watch.state.map { it is WatchLinkState.Connected }.distinctUntilChanged().collectLatest { connected ->
                 if (connected) syncWhileConnected()
@@ -73,7 +90,21 @@ class WatchSync(
         watch.send(Time(0, epoch = now / 1000, tzOffsetMin = tzOffsetMin(now)))
     }
 
+    /** Debug: a notification long enough to need several frames at any MTU. */
+    suspend fun sendTestNotification(): SendResult = watch.send(
+        Notify(
+            0,
+            title = "Test from the phone",
+            body = "This is a test notification from Venture Watch. It is long on purpose, so it has to be " +
+                "split into several BLE frames and put back together on the watch.",
+            prio = Notify.PRIO_NORMAL,
+            tag = "test",
+            ts = clockMs() / 1000
+        )
+    )
+
     companion object {
+        private const val TAG = "VentureWatchSync"
         const val TIME_RESEND_MS = 6 * 60 * 60 * 1000L
 
         fun entityInfo(id: String, state: EntityState?) = EntityInfo(

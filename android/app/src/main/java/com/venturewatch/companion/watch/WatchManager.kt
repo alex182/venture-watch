@@ -1,5 +1,6 @@
 package com.venturewatch.companion.watch
 
+import com.venturewatch.companion.data.SavedWatch
 import com.venturewatch.companion.data.TransportKind
 import com.venturewatch.companion.data.WatchSettingsRepository
 import com.venturewatch.protocol.WatchMessage
@@ -11,9 +12,9 @@ import com.venturewatch.transport.fake.FakeWatchTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -47,16 +48,36 @@ class WatchManager(
         TransportKind.Bluetooth -> bluetooth
     }
 
-    /** Last BLE target; T10 stores and restores it. */
-    private val bleTarget = MutableStateFlow<WatchTarget.Ble?>(null)
+    /** The Bluetooth watch to reconnect to, or null. */
+    val savedWatch: StateFlow<SavedWatch?> = settings.savedWatch.stateIn(scope, SharingStarted.Eagerly, null)
 
+    /** Connects to the virtual watch, or to the saved Bluetooth watch (nothing if none is saved). */
     fun connect() {
         scope.launch {
-            val target: WatchTarget = when (kind.value) {
-                TransportKind.Virtual -> WatchTarget.Virtual
-                TransportKind.Bluetooth -> bleTarget.value ?: WatchTarget.Ble("")
+            when (kind.value) {
+                TransportKind.Virtual -> virtual.connect(WatchTarget.Virtual)
+
+                TransportKind.Bluetooth -> {
+                    val saved = settings.savedWatch.first() ?: return@launch
+                    bluetooth.connect(WatchTarget.Ble(saved.address, saved.name))
+                }
             }
-            active.value.connect(target)
+        }
+    }
+
+    /** Remembers [watch] and connects to it. */
+    fun connectTo(watch: SavedWatch) {
+        scope.launch {
+            settings.saveWatch(watch)
+            bluetooth.connect(WatchTarget.Ble(watch.address, watch.name))
+        }
+    }
+
+    /** Disconnects and forgets the saved Bluetooth watch. */
+    fun forget() {
+        scope.launch {
+            bluetooth.disconnect()
+            settings.forgetWatch()
         }
     }
 
@@ -74,27 +95,4 @@ class WatchManager(
     suspend fun send(msg: WatchMessage): SendResult = active.value.send(msg)
 
     suspend fun respond(to: WatchMessage, ok: Boolean, err: String? = null) = active.value.respond(to, ok, err)
-}
-
-/** Stand-in until the BLE transport lands in T10. */
-class BluetoothNotAvailableTransport : WatchTransport {
-    private val _state = MutableStateFlow<WatchLinkState>(WatchLinkState.Disconnected)
-    override val state: StateFlow<WatchLinkState> = _state
-    override val incoming: Flow<WatchMessage> = kotlinx.coroutines.flow.emptyFlow()
-
-    override suspend fun send(msg: WatchMessage) = SendResult.NotConnected
-
-    override suspend fun respond(to: WatchMessage, ok: Boolean, err: String?) = Unit
-
-    override suspend fun connect(target: WatchTarget) {
-        _state.value = WatchLinkState.Failed(REASON)
-    }
-
-    override suspend fun disconnect() {
-        _state.value = WatchLinkState.Disconnected
-    }
-
-    companion object {
-        const val REASON = "Bluetooth watches are not supported in this version yet."
-    }
 }

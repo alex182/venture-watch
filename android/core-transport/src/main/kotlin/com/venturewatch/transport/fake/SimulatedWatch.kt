@@ -72,6 +72,11 @@ class SimulatedWatch(
         _state.update { it.copy(connected = true, sending = null) }
     }
 
+    /** For BLE transport tests: the simulated watch behind a fake GATT client. */
+    fun attachForTest(link: FrameLink, connScope: CoroutineScope) = attach(link, connScope)
+
+    fun detachForTest() = detach()
+
     internal fun detach() {
         channel?.close()
         channel = null

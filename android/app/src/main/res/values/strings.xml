@@ -90,6 +90,7 @@
     <string name="watch_state_disconnected">Not connected</string>
     <string name="watch_state_scanning">Looking for your watch</string>
     <string name="watch_state_connecting">Connecting</string>
+    <string name="watch_state_pairing">Confirm pairing: Android is showing a Bluetooth “Pairing request”. Tap it and choose Pair.</string>
     <string name="watch_state_connected">Connected to %1$s</string>
     <string name="watch_state_failed">Could not connect. %1$s</string>
     <string name="watch_info">Protocol %1$d · Firmware %2$s · Battery %3$s</string>
@@ -102,6 +103,7 @@
     <string name="watch_kind_virtual">Virtual watch in this app</string>
     <string name="watch_kind_bluetooth">Bluetooth watch</string>
     <string name="watch_open_virtual">Open Virtual Watch</string>
+    <string name="watch_send_test">Send a test notification</string>
     <string name="vw_title">Virtual Watch</string>
     <string name="vw_intro">This pretends to be the watch, using the real watch protocol. It shows what a real watch would show.</string>
     <string name="vw_face_label">Watch screen</string>
@@ -125,4 +127,29 @@
     <string name="vw_section_link">Link</string>
     <string name="vw_drop_link">Simulate losing the link</string>
     <string name="vw_last_command">Last button: %1$s</string>
+
+    <!-- Bluetooth watch (T10) -->
+    <string name="ble_section">Your watch</string>
+    <string name="ble_saved">%1$s (%2$s)</string>
+    <string name="ble_unnamed">Unnamed watch</string>
+    <string name="ble_forget">Forget this watch</string>
+    <string name="ble_permission_why">To find and connect to your watch, the app needs permission to use Bluetooth. It does not use your location.</string>
+    <string name="ble_permission_why_old">To find your watch, Android 11 and older need location permission for Bluetooth searches. The app does not use your location.</string>
+    <string name="ble_permission_allow">Allow Bluetooth</string>
+    <string name="ble_permission_denied">Bluetooth permission was turned off. Turn it on in the app\'s settings to use a watch.</string>
+    <string name="ble_open_app_settings">Open app settings</string>
+    <string name="ble_off">Bluetooth is off.</string>
+    <string name="ble_turn_on">Turn on Bluetooth</string>
+    <string name="ble_none">This phone has no Bluetooth Low Energy.</string>
+    <string name="ble_find">Find your watch</string>
+    <string name="ble_search">Search for watches</string>
+    <string name="ble_stop_search">Stop searching</string>
+    <string name="ble_searching">Searching for watches…</string>
+    <string name="ble_found_none">No watches found. Make sure the watch is on and close to the phone, then search again.</string>
+    <string name="ble_scan_failed">The search did not work. Try again.</string>
+    <string name="ble_connect_to">Connect to %1$s</string>
+    <string name="ble_signal">%1$s signal (%2$d dBm)</string>
+    <string name="ble_signal_strong">Strong</string>
+    <string name="ble_signal_medium">Medium</string>
+    <string name="ble_signal_weak">Weak</string>
 </resources>
