@@ -81,7 +81,7 @@ In the app, go to **Watch → Bluetooth watch → Search**, pick `VentureWatch-X
 ### When the host's Bluetooth is flaky
 
 Tested on 2026-12-08 with the dev host's Intel AC 9260:
-- While another program keeps the adapter scanning, connection setup often fails, and open links drop. The watch logs **disconnect reason 0x228** ("instant passed": link-layer packets were lost). The GNOME Settings Bluetooth page counts, because it scans for as long as it is open. Check with `bluetoothctl show`: `Discovering: yes` while nothing of ours is scanning. Close that page before testing.
+- While another program keeps the adapter scanning, connection setup often fails, and open links drop. The watch logs **disconnect reason 0x228** ("instant passed": link-layer packets were lost). The GNOME Settings Bluetooth page counts, because it scans for as long as it is open. Check with `bluetoothctl show`: `Discovering: yes` while nothing of ours is scanning. Close that page before testing. Closing it on 2026-12-08 removed every failed connection attempt: two probe runs in a row connected first time, where earlier 2 runs out of 5 failed.
 - Linux asks for a 420 ms supervision timeout by default. The firmware asks for 4 s after connecting (15–30 ms interval, no latency), so short radio gaps don't end the link.
 - `ble-probe.py` retries the connection up to 5 times.
 - The watch logs the reason for every disconnect, so radio problems (0x208, 0x228) can be told apart from a normal hang-up (0x213).

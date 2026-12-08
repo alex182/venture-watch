@@ -141,6 +141,14 @@ class Serial:
             if line == wanted:
                 return True
 
+    async def expect_any(self, wanted, timeout=5):
+        """Waits for any of the exact log lines. Returns the line, or None."""
+        deadline = time.monotonic() + timeout
+        while True:
+            line = await asyncio.to_thread(self.next_line, deadline)
+            if line is None or line in wanted:
+                return line
+
     def write(self, data):
         self.port.write(data)
 
@@ -309,8 +317,17 @@ async def main():
             check((await link.ack(m["id"]) or {}).get("ok") is True, f"state {st['eid']} acked")
         shot("clock")  # default screen: big clock, link, "New: <title>"
         if ser:
-            ser.write(b"d\n")  # double press of the side button
-            check(await ser.expect("EV double press: venture screen"), "double press switches to the Venture screen")
+            # Double press of the side button. A previous run may have left the watch
+            # on the Venture screen, so a first double press can land on the clock.
+            on_venture = False
+            for _ in range(2):
+                ser.write(b"d\n")
+                line = await ser.expect_any(["EV double press: venture screen", "EV double press: clock screen"])
+                on_venture = line == "EV double press: venture screen"
+                if on_venture or line is None:
+                    break
+                await asyncio.sleep(0.6)
+            check(on_venture, "double press switches to the Venture screen")
         shot("lights")
 
         step(f"large notify split at the negotiated MTU ({mtu} → {mtu - 4} bytes per frame)")
