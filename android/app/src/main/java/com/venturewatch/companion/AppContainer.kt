@@ -71,7 +71,8 @@ class AppContainer(context: Context) {
     /** Lives as long as the process. Connections are kept up only while wanted (see [connectionWanted]). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val haClient = HaWebSocketClient(httpClient, appScope)
+    val haClient =
+        HaWebSocketClient(httpClient, appScope, onError = { eventLog.log(LogCategory.Error, "Home Assistant: $it") })
 
     val favoritesRepository = FavoritesRepository(app.settingsStore)
 

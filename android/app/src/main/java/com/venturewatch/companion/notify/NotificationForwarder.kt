@@ -49,7 +49,16 @@ class NotificationForwarder(
                 launch { s.ttlMinutes.collect { m -> mutex.withLock { queue.ttlMs = m * 60_000L } } }
             }
             launch { linkUp.collect { up -> if (!up) ready = false } }
-            events.collect { handle(it) }
+            events.collect { event ->
+                // One bad event must not stop the forwarder for good.
+                try {
+                    handle(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logError("could not handle a notification event: ${e::class.simpleName}: ${e.message}")
+                }
+            }
         }
     }
 

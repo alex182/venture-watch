@@ -16,7 +16,19 @@ cd docker && docker compose build dev && docker compose up -d dev
 | `ha-dev/` | config for the throwaway Home Assistant dev instance |
 | `android/` | the Android app (from T4) |
 | `watch-fw/` | minimal watch firmware stub (T15): `scripts/watch-backup.sh`, `watch-flash.sh`, `watch-monitor.sh`, `watch-screenshot.py`, `ble-probe.py` (see watch-fw/README.md) |
-| `docs/` | protocol and setup docs |
+| `docs/` | protocol and setup docs ([ha-setup.md](docs/ha-setup.md): Home Assistant scripts and automations) |
+
+## End-to-end check
+
+```bash
+scripts/e2e.sh        # from the host; about 30 s from a clean `docker compose down`
+```
+
+It starts Home Assistant and the emulator, installs the debug APK, and configures it. The token is pushed as a file, never put on a command line. The app is set to the virtual watch with `light.kitchen` and `light.bedroom` as favorites, and `BridgeService` is started. Then it checks both directions:
+- `script.notify_watch` called over REST must reach the virtual watch.
+- A toggle pressed on the virtual watch must flip `light.kitchen` in Home Assistant and come back to the watch as its new state.
+
+It prints a PASS/FAIL summary and exits non-zero on the first failure. `scripts/e2e.sh <light> <favorites>` checks other lights. The hooks it uses (`DEBUG_CONFIGURE`, `DEBUG_E2E`) are in `src/debug` only. Their receiver needs `android.permission.DUMP`, which only the adb shell holds, so they never ship in a release build.
 
 ## Android app
 

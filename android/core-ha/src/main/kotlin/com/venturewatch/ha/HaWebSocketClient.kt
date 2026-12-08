@@ -63,7 +63,9 @@ data class HaClientConfig(
 class HaWebSocketClient(
     private val http: OkHttpClient,
     private val scope: CoroutineScope,
-    private val config: HaClientConfig = HaClientConfig()
+    private val config: HaClientConfig = HaClientConfig(),
+    /** Problems the user can't see otherwise, for the app's log. Never contains the token. */
+    private val onError: (String) -> Unit = {}
 ) {
     private val _state = MutableStateFlow<HaConnectionState>(HaConnectionState.Disconnected)
     val state: StateFlow<HaConnectionState> = _state.asStateFlow()
@@ -323,15 +325,34 @@ class HaWebSocketClient(
         }
     }
 
+    /**
+     * Subscribes [sub] on connection [gen]. A failed `subscribe_events` is retried; if it still fails,
+     * the connection is dropped so the reconnect subscribes everything again. Without this, one lost
+     * reply would leave the subscription silent for as long as the connection lasts.
+     */
     private suspend fun subscribe(sub: Subscription, gen: Long) {
         synchronized(sub) {
             if (sub.generation == gen) return // already subscribed on this connection
             sub.generation = gen
         }
-        val reply = runCatching {
-            send("subscribe_events", buildJsonObject { put("event_type", sub.eventType) }, config.commandTimeoutMs)
-        }.getOrNull() ?: return
-        if (reply["success"].bool() == true && generation.get() == gen) sub.haId = reply["id"].int()
+        for (attempt in 1..SUBSCRIBE_ATTEMPTS) {
+            if (generation.get() != gen) return // that connection is gone; the next one subscribes again
+            val reply = runCatching {
+                send("subscribe_events", buildJsonObject { put("event_type", sub.eventType) }, config.commandTimeoutMs)
+            }.getOrNull()
+            if (!currentCoroutineContext().isActive) return
+            if (reply?.get("success").bool() == true) {
+                if (generation.get() == gen) sub.haId = reply?.get("id").int()
+                return
+            }
+            if (generation.get() != gen) return
+            onError("subscribing to ${sub.eventType} failed (attempt $attempt of $SUBSCRIBE_ATTEMPTS)")
+            if (attempt < SUBSCRIBE_ATTEMPTS) delay(config.backoffBaseMs)
+        }
+        if (generation.get() == gen) {
+            onError("could not subscribe to ${sub.eventType}; reconnecting")
+            socket?.cancel()
+        }
     }
 
     private suspend fun pingLoop(ws: WebSocket) {
@@ -355,6 +376,8 @@ class HaWebSocketClient(
     }
 
     companion object {
+        const val SUBSCRIBE_ATTEMPTS = 3
+
         /** `http://host:8123` -> `ws://host:8123/api/websocket` (https -> wss). */
         fun webSocketUrl(baseUrl: String): String {
             val base = baseUrl.trimEnd('/')

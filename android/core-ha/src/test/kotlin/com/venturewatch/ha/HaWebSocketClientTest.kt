@@ -200,6 +200,61 @@ class HaWebSocketClientTest {
         }
     }
 
+    private fun failSubscribes(count: Int) {
+        val left = java.util.concurrent.atomic.AtomicInteger(count)
+        ha.handler = { server, msg ->
+            if (msg["type"]!!.jsonPrimitive.content == "subscribe_events" && left.getAndDecrement() > 0) {
+                server.defaultAnswer(
+                    buildJsonObject {
+                        put("id", msg["id"]!!)
+                        put("type", "fail")
+                    }
+                )
+            } else {
+                server.defaultAnswer(msg)
+            }
+        }
+    }
+
+    @Test
+    fun failedSubscribeIsRetriedOnTheSameConnection() = runBlocking {
+        val errors = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val c = HaWebSocketClient(OkHttpClient(), scope, fast, onError = { errors += it })
+        try {
+            failSubscribes(1)
+            c.start(ha.baseUrl, "good-token")
+            c.subscribeEvents("venture_watch_notify").test(timeout = 5.seconds) {
+                withTimeout(3_000) { while (ha.subscriptionIds["venture_watch_notify"] == null) delay(10) }
+                assertEquals(1, ha.connections.get())
+                ha.pushEvent("venture_watch_notify", buildJsonObject { put("title", "After retry") })
+                assertEquals("After retry", awaitItem().data["title"]!!.jsonPrimitive.content)
+            }
+            assertEquals(1, errors.size)
+            assertTrue(errors.single().contains("venture_watch_notify"))
+        } finally {
+            c.stop()
+        }
+    }
+
+    @Test
+    fun subscribeThatKeepsFailingReconnects() = runBlocking {
+        val errors = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val c = HaWebSocketClient(OkHttpClient(), scope, fast, onError = { errors += it })
+        try {
+            failSubscribes(HaWebSocketClient.SUBSCRIBE_ATTEMPTS)
+            c.start(ha.baseUrl, "good-token")
+            c.subscribeEvents("venture_watch_notify").test(timeout = 5.seconds) {
+                withTimeout(3_000) { while (ha.subscriptionIds["venture_watch_notify"] == null) delay(10) }
+                assertEquals(2, ha.connections.get())
+                ha.pushEvent("venture_watch_notify", buildJsonObject { put("title", "After reconnect") })
+                assertEquals("After reconnect", awaitItem().data["title"]!!.jsonPrimitive.content)
+            }
+            assertTrue(errors.any { "reconnecting" in it })
+        } finally {
+            c.stop()
+        }
+    }
+
     @Test
     fun missingPongTriggersReconnect() {
         val pingy = HaWebSocketClient(OkHttpClient(), scope, fast.copy(pingIntervalMs = 100, pongTimeoutMs = 150))

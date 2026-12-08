@@ -11,6 +11,7 @@
             <intent-filter>
                 <action android:name="com.venturewatch.companion.DEBUG_CONFIGURE" />
                 <action android:name="com.venturewatch.companion.DEBUG_TEST_NOTIFY" />
+                <action android:name="com.venturewatch.companion.DEBUG_E2E" />
             </intent-filter>
         </receiver>
     </application>

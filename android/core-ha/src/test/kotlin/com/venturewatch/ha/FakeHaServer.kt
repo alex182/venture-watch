@@ -77,7 +77,7 @@ class FakeHaServer(private val validToken: String = "good-token") : AutoCloseabl
         put("result", result)
     }
 
-    private fun defaultAnswer(msg: JsonObject): JsonObject? {
+    fun defaultAnswer(msg: JsonObject): JsonObject? {
         val id = msg["id"]!!.jsonPrimitive.int
         return when (msg["type"]!!.jsonPrimitive.content) {
             "ping" -> if (answerPings) {

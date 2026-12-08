@@ -65,6 +65,21 @@ class NotificationForwarderTest {
     }
 
     @Test
+    fun anExceptionDoesNotStopLaterNotifications() = runTest {
+        val f = forwarder()
+        link.value = true
+        f.onWatchReady()
+        reply =
+            { if ((it as? Notify)?.title == "Boom") throw IllegalStateException("transport broke") else SendResult.Ok }
+        events.send(event("Boom"))
+        runCurrent()
+        reply = { SendResult.Ok }
+        events.send(event("Still works"))
+        runCurrent()
+        assertEquals("Still works", titles().last())
+    }
+
+    @Test
     fun offlineQueuesThenFlushesInOrderOnReady() = runTest {
         val f = forwarder()
         events.send(event("a"))
