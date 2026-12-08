@@ -162,6 +162,19 @@ int64_t lastSyncEpoch = -1;  // when the phone was last connected (for "possibly
 bool dirty = true;
 int lastDrawnMinute = -1;
 
+// Two screens: a big clock (the default) and the Venture screen with the newest
+// notification and the first light. A double press of the side button switches.
+enum class Screen { Clock, Venture };
+Screen currentScreen = Screen::Clock;
+bool unseenNotification = false;  // arrived since the Venture screen was last shown
+
+// Side button: a press waits kDoublePressMs for a second one. Two presses switch
+// screens; a single press toggles the first light.
+constexpr uint32_t kDoublePressMs = 500;
+bool pressPending = false;
+uint32_t firstPressAt = 0;
+void onButtonPress(const char* source);
+
 // Vibration: alternating on/off durations in ms, ended by 0.
 const uint16_t kVibNormal[] = {250, 0};
 const uint16_t kVibUrgent[] = {400, 200, 400, 200, 400, 0};
@@ -366,6 +379,7 @@ const char* apply(const char* t, JsonDocument& doc) {
     n.prio = static_cast<uint8_t>(prio);
     n.ts = doc["ts"];
     notifCount++;
+    if (currentScreen == Screen::Clock) unseenNotification = true;
     startVibration(n.prio);
     dirty = true;
     return nullptr;
@@ -583,7 +597,7 @@ void drawWrapped(const char* text, int x, int y, int maxW, int lineH, int maxLin
   }
 }
 
-void render() {
+void renderVenture() {
   screen.fillSprite(kBlack);
   screen.setTextDatum(TL_DATUM);
   char buf[48];
@@ -675,6 +689,80 @@ void render() {
   dirty = false;
 }
 
+// The default screen: the time as large as fits, the date, the phone link, and
+// the newest notification's title if it is unseen. White and yellow on black.
+void renderClock() {
+  screen.fillSprite(kBlack);
+  char buf[48];
+  int64_t local = 0;
+  if (timeKnown) {
+    local = nowEpoch() + static_cast<int64_t>(tzOffsetMin) * 60;
+    formatClock(nowEpoch(), buf, sizeof(buf));
+  } else {
+    strlcpy(buf, "--:--", sizeof(buf));
+  }
+
+  // The bold sans at double size (about 68 px tall, thick strokes). The thin
+  // 7-segment font is only a fallback if it ever doesn't fit.
+  screen.setTextColor(kWhite, kBlack);
+  screen.setTextDatum(MC_DATUM);
+  screen.setFreeFont(&FreeSansBold24pt7b);
+  screen.setTextSize(2);
+  if (screen.textWidth(buf) > 236) {
+    screen.setTextSize(1);
+    screen.setTextFont(7);
+  }
+  screen.drawString(buf, 120, 58);
+  screen.setTextSize(1);
+
+  screen.setTextDatum(TC_DATUM);
+  screen.setFreeFont(&FreeSansBold18pt7b);
+  if (timeKnown) {
+    static const char* const kDays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char* const kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const time_t t = static_cast<time_t>(local);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    snprintf(buf, sizeof(buf), "%s %d %s", kDays[tm.tm_wday], tm.tm_mday, kMonths[tm.tm_mon]);
+    screen.drawString(buf, 120, 112);
+  }
+
+  // Phone link: a shape and words, never color alone.
+  screen.setTextDatum(TL_DATUM);
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  if (connected && phoneHello) {
+    screen.fillCircle(14, 170, 8, kWhite);
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString("Phone linked", 30, 160);
+  } else {
+    screen.drawCircle(14, 170, 8, kYellow);
+    screen.drawCircle(14, 170, 7, kYellow);
+    screen.setTextColor(kYellow, kBlack);
+    screen.drawString("No phone", 30, 160);
+  }
+
+  if (unseenNotification && notifCount > 0) {
+    char line[160];
+    snprintf(line, sizeof(line), "New: %s", notifs[0].title);
+    screen.setTextColor(kYellow, kBlack);
+    drawWrapped(line, 4, 200, 232, 26, 1);
+  } else {
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString("Press twice: more", 4, 200);
+  }
+  screen.pushSprite(0, 0);
+  dirty = false;
+}
+
+void render() {
+  if (currentScreen == Screen::Clock) {
+    renderClock();
+  } else {
+    renderVenture();
+  }
+}
+
 // ---- Serial console -----------------------------------------------------------
 
 // Prints the screen as base64 of run-length pairs (count 1-255, RGB332 pixel).
@@ -743,10 +831,41 @@ void handleSerial() {
       dumpScreen();
     } else if (serialLine == "i") {
       printStatus();
+    } else if (serialLine == "b") {
+      onButtonPress("serial");  // like one side-button press
+    } else if (serialLine == "d") {
+      onButtonPress("serial");  // like a double press
+      onButtonPress("serial");
     } else if (serialLine == "h") {
-      Serial.println("EV commands: t = toggle first light, s = screenshot, i = status");
+      Serial.println("EV commands: t = toggle first light, b = button press, d = double press, s = screenshot, i = status");
     }
     serialLine = "";
+  }
+}
+
+void switchScreen() {
+  currentScreen = currentScreen == Screen::Clock ? Screen::Venture : Screen::Clock;
+  if (currentScreen == Screen::Venture) unseenNotification = false;
+  Serial.printf("EV double press: %s screen\n", currentScreen == Screen::Clock ? "clock" : "venture");
+  dirty = true;
+}
+
+void onButtonPress(const char* source) {
+  if (pressPending && millis() - firstPressAt < kDoublePressMs) {
+    pressPending = false;
+    switchScreen();
+    return;
+  }
+  pressPending = true;
+  firstPressAt = millis();
+  Serial.printf("EV press (%s)\n", source);
+}
+
+// A press with no second one within kDoublePressMs is a single press.
+void runButtonTimer() {
+  if (pressPending && millis() - firstPressAt >= kDoublePressMs) {
+    pressPending = false;
+    requestToggle("button");
   }
 }
 
@@ -755,7 +874,7 @@ void pollButton() {
   axp.readIRQ();
   const bool pressed = axp.isPEKShortPressIRQ();
   axp.clearIRQ();
-  if (pressed) requestToggle("button");
+  if (pressed) onButtonPress("button");
 }
 
 // ---- Setup --------------------------------------------------------------------
@@ -827,6 +946,7 @@ void loop() {
   runRetries();
   handleSerial();
   pollButton();
+  runButtonTimer();
   runVibration();
 
   static uint32_t lastInfo = 0;

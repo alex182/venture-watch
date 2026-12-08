@@ -307,6 +307,10 @@ async def main():
                    {"eid": "light.unknown", "on": True}):
             m, text = await link.send({"t": "state", **st}, mtu - 4)
             check((await link.ack(m["id"]) or {}).get("ok") is True, f"state {st['eid']} acked")
+        shot("clock")  # default screen: big clock, link, "New: <title>"
+        if ser:
+            ser.write(b"d\n")  # double press of the side button
+            check(await ser.expect("EV double press: venture screen"), "double press switches to the Venture screen")
         shot("lights")
 
         step(f"large notify split at the negotiated MTU ({mtu} → {mtu - 4} bytes per frame)")
@@ -333,8 +337,8 @@ async def main():
         check(p is not None, "ping answered with pong (same id) within 2 s")
 
         if ser:
-            step("serial `t` → cmd toggle for the first light")
-            ser.write(b"t\n")
+            step("single button press (serial `b`) → after 0.5 s, cmd toggle for the first light")
+            ser.write(b"b\n")
             cmd = await link.recv(lambda x: x.get("t") == "cmd")
             check(cmd is not None and cmd.get("eid") == "light.kitchen" and cmd.get("op") == "toggle",
                   "probe received cmd toggle light.kitchen")
