@@ -52,18 +52,6 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
 }
 
 @Composable
-fun WatchScreen() {
-    ScreenColumn(title = stringResource(R.string.nav_watch)) {
-        StatusCard(
-            label = stringResource(R.string.status_watch),
-            value = stringResource(R.string.watch_empty),
-            icon = Icons.Outlined.WatchOff,
-            tone = StatusTone.Warning
-        )
-    }
-}
-
-@Composable
 fun LogScreen() {
     ScreenColumn(title = stringResource(R.string.nav_log)) {
         StatusCard(

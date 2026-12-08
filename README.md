@@ -34,6 +34,8 @@ The UI is dark-only and built for low vision. The rules are in the tickets' sect
 
 The phone↔watch BLE protocol is specified in [docs/protocol.md](docs/protocol.md) and implemented in `android/core-protocol`. That module is pure Kotlin/JVM; its unit tests check the spec's worked example byte for byte.
 
+**Watch transports.** `core-transport` defines `WatchTransport`. `MessageChannel` implements the protocol's reliability rules (2 s ack timeout, 3 retries reusing the same id, duplicate suppression, ping/pong) over any `FrameLink`, so the virtual and BLE transports behave the same. `FakeWatchTransport` connects to an in-process `SimulatedWatch` through an in-memory pipe, where tests can inject dropped frames and delays. Debug builds show a **Testing** section on the Watch tab: you can choose between the virtual watch and a Bluetooth watch (BLE arrives in T10) and open the **Virtual Watch** screen. That screen is a scaled 240×240 watch face showing the clock, the latest notification and the favorite lights, with buttons that send real `cmd` messages. On every connect, `WatchSync` sends the time, the favorites and their states.
+
 Versions: AGP 9.5.3 (built-in Kotlin, so no `kotlin-android` plugin), Kotlin 2.5.0, Compose BOM 2026.12.00, compileSdk 37.2 (Compose 1.13 needs 37.1 or later), minSdk 26.
 
 ## Emulator

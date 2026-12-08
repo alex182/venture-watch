@@ -87,7 +87,7 @@ data class Ack(override val id: Int, val ack: Int, val ok: Boolean, val err: Str
         const val ERR_UNKNOWN_ENTITY = "unknown_entity"
         const val ERR_BUSY = "busy"
         const val ERR_FAILED = "failed"
-        const val ERR_OFFLINE = "offline"
+        const val ERR_HA_OFFLINE = "ha_offline"
     }
 }
 
@@ -114,4 +114,18 @@ class MessageIds(start: Int = 0) {
     private val next = java.util.concurrent.atomic.AtomicInteger(start and 0xFFFF)
 
     fun next(): Int = next.getAndUpdate { (it + 1) and 0xFFFF }
+}
+
+/** The same message with another id (the sender assigns ids when it sends). */
+fun WatchMessage.withId(id: Int): WatchMessage = when (this) {
+    is Hello -> copy(id = id)
+    is Notify -> copy(id = id)
+    is NotifyClear -> copy(id = id)
+    is Entities -> copy(id = id)
+    is StateUpdate -> copy(id = id)
+    is Command -> copy(id = id)
+    is Ack -> copy(id = id)
+    is Time -> copy(id = id)
+    is Ping -> copy(id = id)
+    is Pong -> copy(id = id)
 }

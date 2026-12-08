@@ -167,7 +167,7 @@ The current state reported by Home Assistant. `bri` is brightness in percent and
 | `bad_field` | a required field is missing or out of range |
 | `unknown_entity` | `eid` is not in the current favorites list |
 | `busy` | can't handle it now; the sender MAY retry later |
-| `offline` | phone isn't connected to Home Assistant |
+| `ha_offline` | the phone is not connected to Home Assistant |
 | `failed` | anything else |
 
 ### `time`

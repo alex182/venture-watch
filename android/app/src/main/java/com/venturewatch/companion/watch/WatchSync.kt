@@ -1,0 +1,90 @@
+package com.venturewatch.companion.watch
+
+import com.venturewatch.companion.data.FavoritesRepository
+import com.venturewatch.companion.ha.LightsRepository
+import com.venturewatch.ha.EntityState
+import com.venturewatch.protocol.Entities
+import com.venturewatch.protocol.EntityInfo
+import com.venturewatch.protocol.StateUpdate
+import com.venturewatch.protocol.Time
+import com.venturewatch.transport.WatchLinkState
+import java.util.TimeZone
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+/**
+ * Keeps the watch in step with the phone (docs/protocol.md §6): on every connect it sends
+ * time, the favorites list and their states; after that, list changes and HA state changes.
+ * T12 adds the notification queue and T13 the command handling.
+ */
+class WatchSync(
+    private val scope: CoroutineScope,
+    private val watch: WatchManager,
+    private val favorites: Flow<List<String>>,
+    private val lights: Flow<Map<String, EntityState>>,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val tzOffsetMin: (Long) -> Int = { TimeZone.getDefault().getOffset(it) / 60_000 }
+) {
+    fun start() {
+        scope.launch {
+            watch.state.map { it is WatchLinkState.Connected }.distinctUntilChanged().collectLatest { connected ->
+                if (connected) syncWhileConnected()
+            }
+        }
+    }
+
+    /** Runs until the link drops; collectLatest cancels it, time loop included. */
+    private suspend fun syncWhileConnected() = coroutineScope {
+        sendTime()
+        launch {
+            while (true) {
+                delay(TIME_RESEND_MS)
+                sendTime()
+            }
+        }
+        var sentEntities: List<EntityInfo>? = null
+        val sentStates = mutableMapOf<String, StateUpdate>()
+        combine(favorites, lights) { f, l -> f to l }.collect { (favIds, all) ->
+            val items = favIds.map { id -> entityInfo(id, all[id]) }
+            if (items != sentEntities) {
+                watch.send(Entities(0, items))
+                sentEntities = items
+                sentStates.clear()
+            }
+            for (id in favIds) {
+                val update = stateOf(id, all[id] ?: continue)
+                if (sentStates[id] != update) {
+                    watch.send(update)
+                    sentStates[id] = update
+                }
+            }
+        }
+    }
+
+    private suspend fun sendTime() {
+        val now = clockMs()
+        watch.send(Time(0, epoch = now / 1000, tzOffsetMin = tzOffsetMin(now)))
+    }
+
+    companion object {
+        const val TIME_RESEND_MS = 6 * 60 * 60 * 1000L
+
+        fun entityInfo(id: String, state: EntityState?) = EntityInfo(
+            eid = id,
+            name = state?.displayName ?: id.substringAfter('.'),
+            dim = state?.isDimmable == true
+        )
+
+        fun stateOf(id: String, e: EntityState): StateUpdate {
+            val on = e.isOn
+            return StateUpdate(0, id, on, bri = if (on && e.isDimmable) LightsRepository.percentOf(e) else null)
+        }
+    }
+}

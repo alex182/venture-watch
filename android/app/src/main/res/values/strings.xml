@@ -85,4 +85,44 @@
     <string name="lights_dismiss">Dismiss</string>
     <string name="lights_ha_status_connecting">Connecting</string>
     <string name="lights_ha_status_auth_failed">Sign-in failed. Check your token in Settings.</string>
+
+    <!-- Watch tab and Virtual Watch (T9) -->
+    <string name="watch_state_disconnected">Not connected</string>
+    <string name="watch_state_scanning">Looking for your watch</string>
+    <string name="watch_state_connecting">Connecting</string>
+    <string name="watch_state_connected">Connected to %1$s</string>
+    <string name="watch_state_failed">Could not connect. %1$s</string>
+    <string name="watch_info">Protocol %1$d · Firmware %2$s · Battery %3$s</string>
+    <string name="watch_battery_percent">%1$d percent</string>
+    <string name="watch_unknown">unknown</string>
+    <string name="watch_connect">Connect</string>
+    <string name="watch_disconnect">Disconnect</string>
+    <string name="watch_debug_section">Testing (debug build only)</string>
+    <string name="watch_debug_kind">Connect to</string>
+    <string name="watch_kind_virtual">Virtual watch in this app</string>
+    <string name="watch_kind_bluetooth">Bluetooth watch</string>
+    <string name="watch_open_virtual">Open Virtual Watch</string>
+    <string name="vw_title">Virtual Watch</string>
+    <string name="vw_intro">This pretends to be the watch, using the real watch protocol. It shows what a real watch would show.</string>
+    <string name="vw_face_label">Watch screen</string>
+    <string name="vw_no_time">--:--</string>
+    <string name="vw_link_connected">Linked to phone</string>
+    <string name="vw_link_disconnected">Not linked to phone</string>
+    <string name="vw_no_lights">No lights chosen. Pick lights in the Lights tab.</string>
+    <string name="vw_light_position">Light %1$d of %2$d</string>
+    <string name="vw_sending">Sending…</string>
+    <string name="vw_buzz">Vibrated (%1$s)</string>
+    <string name="vw_prio_normal">normal</string>
+    <string name="vw_prio_urgent">urgent</string>
+    <string name="vw_more_notifications">%1$d more</string>
+    <string name="vw_section_buttons">Watch buttons</string>
+    <string name="vw_previous_light">Previous light</string>
+    <string name="vw_next_light">Next light</string>
+    <string name="vw_toggle">Turn %1$s on or off</string>
+    <string name="vw_dimmer">Dimmer</string>
+    <string name="vw_brighter">Brighter</string>
+    <string name="vw_dismiss">Dismiss notification</string>
+    <string name="vw_section_link">Link</string>
+    <string name="vw_drop_link">Simulate losing the link</string>
+    <string name="vw_last_command">Last button: %1$s</string>
 </resources>

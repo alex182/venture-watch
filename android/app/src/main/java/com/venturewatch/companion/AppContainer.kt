@@ -9,11 +9,16 @@ import com.venturewatch.companion.data.EncryptedSecretStore
 import com.venturewatch.companion.data.FavoritesRepository
 import com.venturewatch.companion.data.SecretStore
 import com.venturewatch.companion.data.SettingsRepository
+import com.venturewatch.companion.data.WatchSettingsRepository
 import com.venturewatch.companion.ha.HaConnectionManager
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.companion.ui.settings.ApiChecker
+import com.venturewatch.companion.watch.BluetoothNotAvailableTransport
+import com.venturewatch.companion.watch.WatchManager
+import com.venturewatch.companion.watch.WatchSync
 import com.venturewatch.ha.HaRestClient
 import com.venturewatch.ha.HaWebSocketClient
+import com.venturewatch.transport.fake.FakeWatchTransport
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,8 +56,24 @@ class AppContainer(context: Context) {
 
     val haConnectionManager = HaConnectionManager(settingsRepository, haClient, appScope)
 
+    val watchSettings = WatchSettingsRepository(app.settingsStore, allowVirtual = BuildConfig.DEBUG)
+
+    /** The in-process virtual watch (debug builds; T9). */
+    val virtualWatch = FakeWatchTransport(appScope)
+
+    val watchManager = WatchManager(
+        appScope,
+        watchSettings,
+        virtual = virtualWatch,
+        bluetooth = BluetoothNotAvailableTransport(),
+        defaultKind = watchSettings.default
+    )
+
+    val watchSync = WatchSync(appScope, watchManager, favoritesRepository.favorites, lightsRepository.lights)
+
     fun start() {
         lightsRepository.start()
         haConnectionManager.start()
+        watchSync.start()
     }
 }

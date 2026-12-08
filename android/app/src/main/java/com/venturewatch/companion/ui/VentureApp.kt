@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -63,6 +65,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.venturewatch.companion.BuildConfig
 import com.venturewatch.companion.R
 import com.venturewatch.companion.VentureApplication
 import com.venturewatch.companion.ui.components.BigButton
@@ -71,11 +74,14 @@ import com.venturewatch.companion.ui.lights.LightsScreen
 import com.venturewatch.companion.ui.lights.LightsViewModel
 import com.venturewatch.companion.ui.screens.HomeScreen
 import com.venturewatch.companion.ui.screens.LogScreen
-import com.venturewatch.companion.ui.screens.WatchScreen
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
 import com.venturewatch.companion.ui.theme.MinTouchTarget
 import com.venturewatch.companion.ui.theme.VentureColors
+import com.venturewatch.companion.ui.watch.VirtualWatchActions
+import com.venturewatch.companion.ui.watch.VirtualWatchContent
+import com.venturewatch.companion.ui.watch.WatchActions
+import com.venturewatch.companion.ui.watch.WatchContent
 
 enum class Destination(
     val route: String,
@@ -96,10 +102,18 @@ enum class Destination(
  */
 const val LARGE_TEXT_FONT_SCALE = 1.3f
 
+/** Debug-only screen, opened from the Watch tab (not in the bottom bar). */
+const val VIRTUAL_WATCH_ROUTE = "virtual_watch"
+
 @Composable
 fun VentureApp(navController: NavHostController = rememberNavController()) {
     val backStack by navController.currentBackStackEntryAsState()
-    val current = Destination.entries.firstOrNull { it.route == backStack?.destination?.route } ?: Destination.Home
+    val route = backStack?.destination?.route
+    val current = if (route == VIRTUAL_WATCH_ROUTE) {
+        Destination.Watch
+    } else {
+        Destination.entries.firstOrNull { it.route == route } ?: Destination.Home
+    }
     val largeText = LocalDensity.current.fontScale > LARGE_TEXT_FONT_SCALE
 
     fun go(dest: Destination) {
@@ -140,7 +154,45 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                 }
                 LightsScreen(vm, onOpenSettings = { go(Destination.Settings) })
             }
-            composable(Destination.Watch.route) { WatchScreen() }
+            composable(Destination.Watch.route) {
+                val container = (LocalContext.current.applicationContext as VentureApplication).container
+                val wm = container.watchManager
+                val link by wm.state.collectAsStateWithLifecycle()
+                val kind by wm.kind.collectAsStateWithLifecycle()
+                WatchContent(
+                    link = link,
+                    kind = kind,
+                    showDebug = BuildConfig.DEBUG,
+                    actions = WatchActions(
+                        connect = wm::connect,
+                        disconnect = wm::disconnect,
+                        selectKind = wm::select,
+                        openVirtualWatch = { navController.navigate(VIRTUAL_WATCH_ROUTE) }
+                    )
+                )
+            }
+            if (BuildConfig.DEBUG) {
+                composable(VIRTUAL_WATCH_ROUTE) {
+                    val container = (LocalContext.current.applicationContext as VentureApplication).container
+                    val fake = container.virtualWatch
+                    val state by fake.watch.state.collectAsStateWithLifecycle()
+                    var selected by rememberSaveable { mutableIntStateOf(0) }
+                    val count = state.entities.size.coerceAtLeast(1)
+                    VirtualWatchContent(
+                        state = state,
+                        selectedLight = selected.coerceIn(0, count - 1),
+                        actions = VirtualWatchActions(
+                            previousLight = { selected = (selected - 1 + count) % count },
+                            nextLight = { selected = (selected + 1) % count },
+                            toggle = fake.watch::toggle,
+                            dimmer = { fake.watch.stepBrightness(it, up = false) },
+                            brighter = { fake.watch.stepBrightness(it, up = true) },
+                            dismiss = fake.watch::dismissNotification,
+                            dropLink = fake::simulateLinkLoss
+                        )
+                    )
+                }
+            }
             composable(Destination.Log.route) { LogScreen() }
             composable(Destination.Settings.route) {
                 val container = (LocalContext.current.applicationContext as VentureApplication).container
