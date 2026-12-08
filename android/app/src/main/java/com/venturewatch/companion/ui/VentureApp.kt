@@ -69,6 +69,7 @@ import androidx.navigation.compose.rememberNavController
 import com.venturewatch.companion.BuildConfig
 import com.venturewatch.companion.R
 import com.venturewatch.companion.VentureApplication
+import com.venturewatch.companion.data.WatchScreenSettings
 import com.venturewatch.companion.notify.NotifyStore
 import com.venturewatch.companion.ui.components.BigButton
 import com.venturewatch.companion.ui.components.highVisibilityFocus
@@ -80,6 +81,7 @@ import com.venturewatch.companion.ui.settings.LockSettingsSection
 import com.venturewatch.companion.ui.settings.NotificationSettingsSection
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
+import com.venturewatch.companion.ui.settings.WatchScreenSection
 import com.venturewatch.companion.ui.settings.WeatherChoice
 import com.venturewatch.companion.ui.settings.WeatherSettingsSection
 import com.venturewatch.companion.ui.theme.MinTouchTarget
@@ -214,6 +216,13 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                     LockSettingsSection(
                         allowWatchUnlock = allowUnlock,
                         onAllowWatchUnlockChange = { scope.launch { container.lockSettings.setAllowWatchUnlock(it) } }
+                    )
+                    val wakeSeconds by container.watchScreenSettings.wakeSeconds.collectAsStateWithLifecycle(
+                        WatchScreenSettings.DEFAULT_WAKE_S
+                    )
+                    WatchScreenSection(
+                        wakeSeconds = wakeSeconds,
+                        onWakeSecondsChange = { scope.launch { container.watchScreenSettings.setWakeSeconds(it) } }
                     )
                     val weatherEntity by container.weatherSettings.entityId.collectAsStateWithLifecycle(null)
                     val weatherStates by container.weatherRepository.choices.collectAsStateWithLifecycle()

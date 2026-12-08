@@ -13,6 +13,7 @@ import com.venturewatch.companion.data.FavoritesRepository
 import com.venturewatch.companion.data.LockSettings
 import com.venturewatch.companion.data.SecretStore
 import com.venturewatch.companion.data.SettingsRepository
+import com.venturewatch.companion.data.WatchScreenSettings
 import com.venturewatch.companion.data.WatchSettingsRepository
 import com.venturewatch.companion.data.WeatherSettings
 import com.venturewatch.companion.diag.EventLog
@@ -93,6 +94,8 @@ class AppContainer(context: Context) {
 
     val weatherSettings = WeatherSettings(app.settingsStore)
 
+    val watchScreenSettings = WatchScreenSettings(app.settingsStore)
+
     val weatherRepository = WeatherRepository(
         appScope,
         haClient,
@@ -161,6 +164,7 @@ class AppContainer(context: Context) {
         haConnected = { haClient.state.value == HaConnectionState.Connected },
         allowUnlock = { lockSettings.allowWatchUnlock.first() },
         watchNames = favoritesRepository.watchNames,
+        wakeSeconds = watchScreenSettings.wakeSeconds,
         weather = weatherRepository.report,
         log = eventLog::log
     )

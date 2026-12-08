@@ -146,6 +146,10 @@ if [ "$WEATHER" != none ]; then
   pass "weather: $WEATHER now and the forecast reach the watch"
 fi
 
+# 10. Watch screen lock: the double-press wake time from Settings reaches the watch
+r=$(e2e dump); [[ $r == *"wake=10 "* ]] || fail "wake time (10 s default) on the virtual watch ($r)"
+pass "watch settings: double-press wake time reaches the watch"
+
 trap - ERR
 summary
 echo "E2E PASSED"

@@ -74,10 +74,13 @@ object MessageCodec {
 
         is Ack -> if (msg.ack !in 0..0xFFFF) "ack out of range" else null
 
+        is WatchSettings -> if (msg.wakeS !in WatchSettings.WAKE_RANGE) "wake_s out of range" else null
+
         else -> null
     }
 
     private val KNOWN_TYPES = setOf(
-        "hello", "notify", "notify_clear", "entities", "state", "cmd", "ack", "time", "weather", "ping", "pong"
+        "hello", "notify", "notify_clear", "entities", "state", "cmd", "ack",
+        "time", "weather", "settings", "ping", "pong"
     )
 }

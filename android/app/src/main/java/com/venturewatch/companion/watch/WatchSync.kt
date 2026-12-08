@@ -16,6 +16,7 @@ import com.venturewatch.protocol.EntityInfo
 import com.venturewatch.protocol.Notify
 import com.venturewatch.protocol.StateUpdate
 import com.venturewatch.protocol.Time
+import com.venturewatch.protocol.WatchSettings
 import com.venturewatch.protocol.Weather
 import com.venturewatch.transport.SendResult
 import com.venturewatch.transport.WatchLinkState
@@ -51,6 +52,8 @@ class WatchSync(
     lightControl: LightControl? = null,
     haConnected: () -> Boolean = { false },
     allowUnlock: suspend () -> Boolean = { true },
+    /** Settings → Watch screen: seconds a double press shows the locked screen. */
+    private val wakeSeconds: Flow<Int> = flowOf(10),
     /** Names the user set for the watch (Lights tab), by entity id. */
     private val watchNames: Flow<Map<String, String>> = flowOf(emptyMap()),
     /** Weather for the clock screen; sent only to watches with the `weather` cap. */
@@ -105,6 +108,9 @@ class WatchSync(
             }
         }
         val caps = (watch.state.value as? WatchLinkState.Connected)?.info?.caps.orEmpty()
+        if (WatchSettings.CAP in caps) {
+            launch { wakeSeconds.distinctUntilChanged().collect { watch.send(WatchSettings(0, wakeS = it)) } }
+        }
         if (Weather.CAP in caps) {
             launch {
                 var sentAny = false

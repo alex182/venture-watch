@@ -98,6 +98,17 @@ class CodecTest {
     }
 
     @Test
+    fun settingsWireFormatAndRange() {
+        assertEquals(
+            """{"t":"settings","id":4,"wake_s":10}""",
+            MessageCodec.encode(WatchSettings(4, wakeS = 10)).decodeToString()
+        )
+        assertTrue(
+            MessageCodec.decode("""{"t":"settings","id":4,"wake_s":0}""".encodeToByteArray()) is DecodeResult.Error
+        )
+    }
+
+    @Test
     fun lockWireFormat() {
         assertEquals(
             """{"t":"state","id":15,"eid":"lock.front_door","on":true,"st":"locked"}""",

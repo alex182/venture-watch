@@ -235,6 +235,9 @@ uint32_t firstPressAt = 0;
 void onButtonPress(const char* source);
 void onLongPress(const char* source);
 void onDetailTap(int x, int y);
+void displayOn();
+void displayOff();
+void endPeek();
 void onTouchLongPress(int x, int y, const char* source);
 void renderVenture();
 void onGesture(vw::Gesture g, int x, int y, const char* source);
@@ -243,6 +246,12 @@ int touchReg(uint8_t reg);
 // Touch: polled every kTouchPollMs; a gesture is classified when the finger lifts.
 constexpr uint32_t kTouchPollMs = 15;
 bool touchOk = false;
+bool screenLocked = false;  // long press: screen off, input ignored
+// Locked: a double press shows the clock for wakeSeconds (the phone's "settings"
+// message sets it), input still locked. peekUntil is 0 when the screen is off.
+uint16_t wakeSeconds = 10;
+uint32_t peekUntil = 0;
+Screen screenBeforePeek = Screen::Clock;
 bool touchDown = false;
 int touchStartX = 0, touchStartY = 0, touchLastX = 0, touchLastY = 0;
 uint32_t touchStartAt = 0, lastTouchPoll = 0;
@@ -360,6 +369,7 @@ void sendHello() {
   caps.add("locks");
   caps.add("vibrate");
   caps.add("weather");
+  caps.add("settings");
   sendTracked(doc, false);
 }
 
@@ -562,6 +572,12 @@ const char* apply(const char* t, JsonDocument& doc) {
     Serial.printf("EV weather: %s %d, %u days\n", weatherKnown ? weatherCond : "(cleared)", weatherTemp,
                   static_cast<unsigned>(weatherDayCount));
     dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "settings") == 0) {
+    if (!doc["wake_s"].is<int>() || doc["wake_s"] < 1 || doc["wake_s"] > 120) return kErrBadField;
+    wakeSeconds = doc["wake_s"].as<uint16_t>();
+    Serial.printf("EV settings: wake %u s\n", wakeSeconds);
     return nullptr;
   }
   if (strcmp(t, "time") == 0) {
@@ -931,6 +947,9 @@ void renderClock() {
     } else {
       drawWrapped(line, 4, 166, 232, 30, 2);
     }
+  } else if (screenLocked) {
+    screen.setTextColor(kYellow, kBlack);
+    screen.drawString("Locked: hold button", 4, bottomY);
   } else if (!weather) {
     screen.setTextColor(kWhite, kBlack);
     screen.drawString("Tap for more", 4, bottomY);  // or a double press, or a swipe
@@ -1103,9 +1122,9 @@ void dumpScreen() {
 }
 
 void printStatus() {
-  Serial.printf("EV status: %s, connected=%d hello=%d mtu=%u lights=%u notifs=%u bat=%d touch=%d\n", deviceName, connected,
+  Serial.printf("EV status: %s, connected=%d hello=%d mtu=%u lights=%u notifs=%u bat=%d touch=%d locked=%d\n", deviceName, connected,
                 phoneHello, mtu, static_cast<unsigned>(entityCount), static_cast<unsigned>(notifCount),
-                batteryPercent(), touchOk);
+                batteryPercent(), touchOk, screenLocked);
 }
 
 // Serial "D [epoch tz_min]": feeds sample messages through handleMessage() as if
@@ -1188,7 +1207,7 @@ void handleSerial() {
       onButtonPress("serial");  // like a double press
       onButtonPress("serial");
     } else if (serialLine == "h") {
-      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (next item), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, T x y = tap at, H x y = long touch at, w = swipe sideways, d = double press, s = screenshot, i = status");
+      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (lock/unlock), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, T x y = tap at, H x y = long touch at, w = swipe sideways, d = double press, s = screenshot, i = status");
     }
     serialLine = "";
   }
@@ -1204,7 +1223,40 @@ void switchScreen(const char* why) {
   dirty = true;
 }
 
+// Locked, a double press lights the clock for wakeSeconds; nothing else reacts.
+void peek(const char* source) {
+  if (peekUntil == 0) {
+    screenBeforePeek = currentScreen;
+    currentScreen = Screen::Clock;
+    peekUntil = millis() + wakeSeconds * 1000UL;
+    displayOn();
+  } else {
+    peekUntil = millis() + wakeSeconds * 1000UL;  // again: keep it on longer
+  }
+  if (peekUntil == 0) peekUntil = 1;
+  Serial.printf("EV double press (%s) while locked: screen on for %u s\n", source, wakeSeconds);
+}
+
+void runPeekTimer() {
+  if (peekUntil != 0 && static_cast<int32_t>(millis() - peekUntil) >= 0) {
+    endPeek();
+    displayOff();
+    Serial.println("EV peek over: screen off");
+  }
+}
+
 void onButtonPress(const char* source) {
+  if (screenLocked) {
+    if (pressPending && millis() - firstPressAt < kDoublePressMs) {
+      pressPending = false;
+      peek(source);
+    } else {
+      pressPending = true;  // a single press stays ignored (runButtonTimer)
+      firstPressAt = millis();
+      Serial.printf("EV press (%s) ignored: locked\n", source);
+    }
+    return;
+  }
   if (pressPending && millis() - firstPressAt < kDoublePressMs) {
     pressPending = false;
     switchScreen("double press");
@@ -1219,7 +1271,7 @@ void onButtonPress(const char* source) {
 void runButtonTimer() {
   if (pressPending && millis() - firstPressAt >= kDoublePressMs) {
     pressPending = false;
-    requestToggle("button");
+    if (!screenLocked) requestToggle("button");
   }
   if (confirmIdx >= 0 && millis() > confirmUntil) {  // "Press again" timed out
     confirmIdx = -1;
@@ -1241,27 +1293,53 @@ void selectItem(int delta, const char* how) {
 }
 
 // Long press: on the clock, open the Venture screen; there, select the next item.
-void onLongPress(const char* source) {
-  pressPending = false;
-  if (currentScreen == Screen::Clock) {
-    switchScreen("long press");
-    return;
-  }
-  if (currentScreen == Screen::Light) {
-    switchScreen("long press");  // back to the list
-    return;
-  }
-  char how[32];
-  snprintf(how, sizeof(how), "long press (%s)", source);
-  selectItem(1, how);
+// Long press of the button: lock (screen off, touch and presses ignored) or unlock
+// (screen on, back where it was). The panel sleeps and its backlight (GPIO 15) is off.
+void displayOff() {
+  digitalWrite(TFT_BL, LOW);
+  tft.writecommand(0x10);  // ST7789 SLPIN
 }
+
+void displayOn() {
+  tft.writecommand(0x11);  // SLPOUT; the panel needs ~120 ms before drawing
+  delay(120);
+  dirty = true;
+  render();
+  digitalWrite(TFT_BL, HIGH);
+}
+
+void endPeek() {
+  if (peekUntil == 0) return;
+  peekUntil = 0;
+  currentScreen = screenBeforePeek;
+}
+
+void setLocked(bool lock, const char* source) {
+  if (lock == screenLocked) return;
+  const bool wasOn = !screenLocked || peekUntil != 0;
+  endPeek();
+  screenLocked = lock;
+  pressPending = false;
+  touchDown = false;
+  if (lock) {
+    confirmIdx = -1;  // an unlock waiting for its second press is dropped
+    displayOff();
+  } else if (wasOn) {
+    dirty = true;  // already lit by a peek: just redraw the screen we came from
+  } else {
+    displayOn();
+  }
+  Serial.printf("EV long press (%s): %s\n", source, lock ? "locked, screen off" : "unlocked, screen on");
+}
+
+void onLongPress(const char* source) { setLocked(!screenLocked, source); }
 
 // Clock screen: a tap or a sideways swipe opens the Venture screen.
 // Venture screen: swipe up for the next control, down for the previous one, tap
 // the control (bottom part) to toggle it, swipe sideways for the clock.
 void onGesture(vw::Gesture g, int x, int y, const char* source) {
   Serial.printf("EV %s (%s) at %d,%d\n", vw::gestureName(g), source, x, y);
-  if (g == vw::Gesture::None) return;
+  if (g == vw::Gesture::None || screenLocked) return;
   pressPending = false;
   const bool sideways = g == vw::Gesture::SwipeLeft || g == vw::Gesture::SwipeRight;
   if (currentScreen == Screen::Clock) {
@@ -1353,6 +1431,7 @@ void openDetail(size_t i) {
 // A finger held still: on the list, a light opens its screen. Switches and locks have none.
 void onTouchLongPress(int x, int y, const char* source) {
   Serial.printf("EV long touch (%s) at %d,%d\n", source, x, y);
+  if (screenLocked) return;
   pressPending = false;
   if (currentScreen != Screen::Venture || y < kListTop) return;
   const size_t i = listTop + static_cast<size_t>((y - kListTop) / kRowH);
@@ -1425,7 +1504,7 @@ bool readTouch(int& x, int& y) {
 }
 
 void pollTouch() {
-  if (!touchOk || millis() - lastTouchPoll < kTouchPollMs) return;
+  if (!touchOk || screenLocked || millis() - lastTouchPoll < kTouchPollMs) return;
   lastTouchPoll = millis();
   int x = 0, y = 0;
   if (readTouch(x, y)) {
@@ -1566,6 +1645,7 @@ void loop() {
       dirty = true;
     }
   }
-  if (dirty) render();
+  runPeekTimer();
+  if (dirty && (!screenLocked || peekUntil != 0)) render();
   delay(5);
 }

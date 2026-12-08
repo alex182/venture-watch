@@ -174,6 +174,19 @@ data class Weather(
 @Serializable
 data class WeatherDay(val d: String, val cond: String, val hi: Int? = null, val lo: Int? = null)
 
+/**
+ * Watch options set in the phone app (docs/protocol.md "settings"), sent after each connect to
+ * watches with the `settings` cap. [wakeS]: how long a double press shows the locked screen.
+ */
+@Serializable
+@SerialName("settings")
+data class WatchSettings(override val id: Int, @SerialName("wake_s") val wakeS: Int) : WatchMessage() {
+    companion object {
+        const val CAP = "settings"
+        val WAKE_RANGE = 1..120
+    }
+}
+
 @Serializable
 @SerialName("ping")
 data class Ping(override val id: Int) : WatchMessage()
@@ -201,6 +214,7 @@ fun WatchMessage.withId(id: Int): WatchMessage = when (this) {
     is Ack -> copy(id = id)
     is Time -> copy(id = id)
     is Weather -> copy(id = id)
+    is WatchSettings -> copy(id = id)
     is Ping -> copy(id = id)
     is Pong -> copy(id = id)
 }

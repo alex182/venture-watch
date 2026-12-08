@@ -381,7 +381,7 @@ async def main():
             await asyncio.sleep(2.5)
             shot("cmd-not-sent")
 
-            step("lights, switches and locks: long press selects, a locked lock needs a second press")
+            step("lights, switches and locks: swipe selects, a locked lock needs a second press")
             m, text = await link.send({"t": "entities", "items": [
                 {"eid": "light.kitchen", "name": "Kitchen", "kind": "light", "dim": True},
                 {"eid": "lock.front_door", "name": "Front Door", "kind": "lock", "dim": False},
@@ -403,8 +403,8 @@ async def main():
                     ack["err"] = err
                 await link.send(ack, mtu - 4)
 
-            ser.write(b"n\n")
-            check(await ser.expect("EV long press (serial): item 2 of 3 lock.front_door"), "long press selects the lock")
+            ser.write(b"u\n")
+            check(await ser.expect("EV swipe up: item 2 of 3 lock.front_door"), "swipe up selects the lock")
             shot("lock-locked")
 
             await press()
@@ -444,8 +444,8 @@ async def main():
             await asyncio.sleep(0.5)
             shot("lock-unlock-off")  # the phone has unlocking turned off
 
-            ser.write(b"n\n")
-            check(await ser.expect("EV long press (serial): item 3 of 3 switch.coffee"), "long press selects the switch")
+            ser.write(b"u\n")
+            check(await ser.expect("EV swipe up: item 3 of 3 switch.coffee"), "swipe up selects the switch")
             await press()
             cmd = await link.recv(lambda x: x.get("t") == "cmd", 3)
             check(cmd is not None and cmd.get("eid") == "switch.coffee", "one press toggles the switch")
@@ -479,6 +479,22 @@ async def main():
             ser.write(b"w\n")
             check(await ser.expect("EV swipe left: clock screen"), "swipe sideways shows the clock")
             shot("touch-clock")
+
+            step("long press locks: screen off, presses and touch ignored; long press again unlocks")
+            ser.write(b"n\n")
+            check(await ser.expect("EV long press (serial): locked, screen off"), "long press locks")
+            ser.write(b"b\n")
+            check(await ser.expect("EV press (serial) ignored: locked"), "a press does nothing while locked")
+            check(await link.recv(lambda x: x.get("t") == "cmd", 1) is None, "nothing sent while locked")
+            m, _ = await link.send({"t": "settings", "wake_s": 2}, mtu - 4)
+            check((await link.ack(m["id"]) or {}).get("ok") is True, "settings wake_s 2 acked")
+            ser.write(b"d\n")
+            check(await ser.expect("EV double press (serial) while locked: screen on for 2 s"), "double press shows the screen")
+            shot("locked-peek")
+            check(await ser.expect("EV peek over: screen off", 4), "the screen goes off again after 2 s")
+            ser.write(b"n\n")
+            check(await ser.expect("EV long press (serial): unlocked, screen on"), "long press unlocks")
+            shot("unlocked")
 
     if ser:
         step("disconnect")
