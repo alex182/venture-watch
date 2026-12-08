@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.venturewatch.protocol.Limits
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.map
 /** Ordered list of light entity ids shown on the watch. */
 class FavoritesRepository(private val prefs: DataStore<Preferences>) {
     private val key = stringPreferencesKey("favorite_lights")
+    private val namesKey = stringPreferencesKey("watch_names")
 
     val favorites: Flow<List<String>> = prefs.data.map { decode(it[key]) }.distinctUntilChanged()
 
@@ -51,6 +53,27 @@ class FavoritesRepository(private val prefs: DataStore<Preferences>) {
             it[key] = encode(newOrder.filter { id -> id in current } + current.filter { id -> id !in newOrder })
         }
     }
+
+    /** Names the user chose for the watch, by entity id. Missing means HA's friendly name. */
+    val watchNames: Flow<Map<String, String>> = prefs.data.map { decodeNames(it[namesKey]) }.distinctUntilChanged()
+
+    /**
+     * Sets the name shown on the watch for [entityId]: trimmed, line breaks and tabs become spaces,
+     * cut to [Limits.NAME_MAX] characters. Blank or null goes back to Home Assistant's name.
+     */
+    suspend fun setWatchName(entityId: String, name: String?) {
+        val clean = name?.replace(Regex("[\\t\\r\\n]+"), " ")?.trim()?.let { Limits.truncate(it, Limits.NAME_MAX) }
+        prefs.edit {
+            val names = decodeNames(it[namesKey]).toMutableMap()
+            if (clean.isNullOrEmpty()) names.remove(entityId) else names[entityId] = clean
+            it[namesKey] = names.entries.joinToString("\n") { (k, v) -> "$k\t$v" }
+        }
+    }
+
+    private fun decodeNames(raw: String?): Map<String, String> = raw.orEmpty().split('\n').mapNotNull { line ->
+        val tab = line.indexOf('\t')
+        if (tab <= 0) null else line.substring(0, tab) to line.substring(tab + 1)
+    }.toMap()
 
     private fun decode(raw: String?): List<String> = raw?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
 

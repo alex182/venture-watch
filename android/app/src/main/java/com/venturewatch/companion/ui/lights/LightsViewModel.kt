@@ -29,7 +29,9 @@ data class LightUi(
     /** A door lock: [isOn] means locked and [lockState] is HA's state (locked, jammed, ...). */
     val isLock: Boolean = false,
     val lockState: String? = null,
-    val isSwitch: Boolean = false
+    val isSwitch: Boolean = false,
+    /** The name the user set for the watch; null means the watch shows [name]. */
+    val watchName: String? = null
 )
 
 /**
@@ -71,23 +73,25 @@ class LightsViewModel(
 
     val state: StateFlow<LightsUiState> = combine(
         lights.lights,
-        favorites.favorites,
+        combine(favorites.favorites, favorites.watchNames) { ids, names -> ids to names },
         connection,
         settings,
         message
-    ) { all, favIds, conn, s, msg ->
+    ) { all, (favIds, names), conn, s, msg ->
         val favs = favIds.map { id ->
-            all[id]?.let(::toUi) ?: LightUi(
-                id,
-                id,
-                false,
-                false,
-                false,
-                false,
-                null,
-                isLock = id.startsWith("lock."),
-                isSwitch = id.startsWith("switch.")
-            )
+            (
+                all[id]?.let(::toUi) ?: LightUi(
+                    id,
+                    id,
+                    false,
+                    false,
+                    false,
+                    false,
+                    null,
+                    isLock = id.startsWith("lock."),
+                    isSwitch = id.startsWith("switch.")
+                )
+                ).copy(watchName = names[id])
         }
         val others = all.values.filter { it.entityId !in favIds }.sortedBy { it.displayName.lowercase() }.map(::toUi)
         LightsUiState(
@@ -156,6 +160,11 @@ class LightsViewModel(
                 favorites.remove(id)
             }
         }
+    }
+
+    /** The name shown on the watch; blank goes back to Home Assistant's name. */
+    fun rename(id: String, name: String?) {
+        viewModelScope.launch { favorites.setWatchName(id, name) }
     }
 
     fun move(id: String, delta: Int) {

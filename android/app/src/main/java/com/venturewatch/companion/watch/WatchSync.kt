@@ -51,6 +51,8 @@ class WatchSync(
     lightControl: LightControl? = null,
     haConnected: () -> Boolean = { false },
     allowUnlock: suspend () -> Boolean = { true },
+    /** Names the user set for the watch (Lights tab), by entity id. */
+    private val watchNames: Flow<Map<String, String>> = flowOf(emptyMap()),
     /** Weather for the clock screen; sent only to watches with the `weather` cap. */
     private val weather: Flow<Weather?> = flowOf(null),
     private val log: (LogCategory, String) -> Unit = { _, text -> Log.i(TAG, text) }
@@ -116,8 +118,8 @@ class WatchSync(
         var sentEntities: List<EntityInfo>? = null
         val sentStates = mutableMapOf<String, StateUpdate>()
         var readySignalled = false
-        combine(favorites, lights) { f, l -> f to l }.collect { (favIds, all) ->
-            val items = favIds.map { id -> entityInfo(id, all[id]) }
+        combine(favorites, lights, watchNames) { f, l, n -> Triple(f, l, n) }.collect { (favIds, all, names) ->
+            val items = favIds.map { id -> entityInfo(id, all[id], names[id]) }
             if (items != sentEntities) {
                 watch.send(Entities(0, items))
                 sentEntities = items
@@ -172,7 +174,8 @@ class WatchSync(
         private const val TAG = "VentureWatchSync"
         const val TIME_RESEND_MS = 6 * 60 * 60 * 1000L
 
-        fun entityInfo(id: String, state: EntityState?): EntityInfo {
+        /** [alias] is the user's name for the watch; otherwise HA's friendly name. */
+        fun entityInfo(id: String, state: EntityState?, alias: String? = null): EntityInfo {
             val kind = when (LightsRepository.domainOf(id)) {
                 "lock" -> EntityInfo.KIND_LOCK
                 "switch" -> EntityInfo.KIND_SWITCH
@@ -180,7 +183,7 @@ class WatchSync(
             }
             return EntityInfo(
                 eid = id,
-                name = state?.displayName ?: id.substringAfter('.'),
+                name = alias ?: state?.displayName ?: id.substringAfter('.'),
                 kind = kind,
                 dim = kind == EntityInfo.KIND_LIGHT && state?.isDimmable == true,
                 ct = (kind == EntityInfo.KIND_LIGHT && state?.supportsColorTemp == true).takeIf { it },

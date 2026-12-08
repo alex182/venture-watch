@@ -87,6 +87,15 @@
         <item quantity="one">1 match</item>
         <item quantity="other">%1$d matches</item>
     </plurals>
+    <string name="lights_watch_name_button">Name on watch</string>
+    <string name="lights_watch_name_shown">On watch: %1$s</string>
+    <string name="lights_watch_name_title">Name on watch for %1$s</string>
+    <string name="lights_watch_name_detail">A short name is easier to read on the watch. Up to %1$d characters. This doesn\'t change the name in Home Assistant.</string>
+    <string name="lights_watch_name_label">Name on watch</string>
+    <string name="lights_watch_name_count">%1$d of %2$d characters</string>
+    <string name="lights_watch_name_save">Save</string>
+    <string name="lights_watch_name_reset">Use the Home Assistant name</string>
+    <string name="lights_watch_name_cancel">Cancel</string>
     <string name="lights_section_other">Other lights, switches and locks</string>
     <string name="lights_watch_empty">Nothing on your watch yet. Turn on “Show on watch” for a light, switch or lock below.</string>
     <string name="lights_none_in_ha">Home Assistant has no lights, switches or locks.</string>

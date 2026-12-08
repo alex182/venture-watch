@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Lock
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -52,6 +54,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +90,7 @@ import com.venturewatch.companion.ui.components.highVisibilityFocus
 import com.venturewatch.companion.ui.theme.MinTouchTarget
 import com.venturewatch.companion.ui.theme.VentureColors
 import com.venturewatch.ha.HaConnectionState
+import com.venturewatch.protocol.Limits.NAME_MAX
 import kotlin.math.roundToInt
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -103,6 +107,7 @@ fun LightsScreen(vm: LightsViewModel, onOpenSettings: () -> Unit) {
             setFavorite = vm::setFavorite,
             move = vm::move,
             reorder = vm::reorder,
+            rename = vm::rename,
             dismissMessage = vm::dismissMessage,
             openSettings = onOpenSettings
         )
@@ -116,6 +121,7 @@ class LightsActions(
     val setFavorite: (String, Boolean) -> Unit = { _, _ -> },
     val move: (String, Int) -> Unit = { _, _ -> },
     val reorder: (List<String>) -> Unit = {},
+    val rename: (String, String?) -> Unit = { _, _ -> },
     val dismissMessage: () -> Unit = {},
     val openSettings: () -> Unit = {}
 )
@@ -497,6 +503,13 @@ private fun LightCard(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(light.name, style = MaterialTheme.typography.titleMedium)
+                    if (isFavorite && light.watchName != null) {
+                        Text(
+                            stringResource(R.string.lights_watch_name_shown, light.watchName),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = VentureColors.Focus
+                        )
+                    }
                     Text(status, style = MaterialTheme.typography.bodyLarge, color = VentureColors.OnSurfaceVariant)
                     if (positionText != null) {
                         Text(
@@ -535,6 +548,8 @@ private fun LightCard(
 
             ShowOnWatchRow(light, isFavorite, watchFull, actions)
 
+            if (isFavorite) WatchNameButton(light, actions)
+
             if (position != null && position.second > 1) {
                 val (i, n) = position
                 FlowRow(
@@ -552,6 +567,97 @@ private fun LightCard(
             }
         }
     }
+}
+
+/** "Name on watch": opens a dialog to set the name the watch shows for this item. */
+@Composable
+private fun WatchNameButton(light: LightUi, actions: LightsActions) {
+    var editing by rememberSaveable(light.entityId) { mutableStateOf(false) }
+    val label = stringResource(R.string.lights_watch_name_button)
+    OutlinedButton(
+        onClick = { editing = true },
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .heightIn(min = MinTouchTarget)
+            .highVisibilityFocus(cornerRadius = 28.dp)
+            .semantics { contentDescription = "$label, ${light.name}" }
+    ) {
+        Icon(Icons.Outlined.Edit, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge)
+    }
+    if (editing) {
+        WatchNameDialog(
+            light = light,
+            onSave = { name ->
+                actions.rename(light.entityId, name)
+                editing = false
+            },
+            onDismiss = { editing = false }
+        )
+    }
+}
+
+@Composable
+private fun WatchNameDialog(light: LightUi, onSave: (String?) -> Unit, onDismiss: () -> Unit) {
+    var text by rememberSaveable { mutableStateOf(light.watchName ?: light.name.take(NAME_MAX)) }
+    val count = text.codePointCount(0, text.length)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = VentureColors.Surface,
+        title = { Text(stringResource(R.string.lights_watch_name_title, light.name)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                BodyText(stringResource(R.string.lights_watch_name_detail, NAME_MAX))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { new ->
+                        val clean = new.replace("\n", " ")
+                        if (clean.codePointCount(0, clean.length) <= NAME_MAX) text = clean
+                    },
+                    label = { Text(stringResource(R.string.lights_watch_name_label)) },
+                    supportingText = { Text(stringResource(R.string.lights_watch_name_count, count, NAME_MAX)) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VentureColors.Focus,
+                        unfocusedBorderColor = VentureColors.Outline,
+                        focusedLabelColor = VentureColors.Focus,
+                        unfocusedLabelColor = VentureColors.OnSurfaceVariant,
+                        focusedSupportingTextColor = VentureColors.OnSurfaceVariant,
+                        unfocusedSupportingTextColor = VentureColors.OnSurfaceVariant,
+                        cursorColor = VentureColors.Focus
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = MinTouchTarget)
+                        .highVisibilityFocus(cornerRadius = 4.dp)
+                )
+            }
+        },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                DialogButton(stringResource(R.string.lights_watch_name_save)) {
+                    onSave(text.takeIf { it.isNotBlank() && it.trim() != light.name })
+                }
+                if (light.watchName != null) {
+                    DialogButton(stringResource(R.string.lights_watch_name_reset)) { onSave(null) }
+                }
+                DialogButton(stringResource(R.string.lights_watch_name_cancel), onDismiss)
+            }
+        }
+    )
+}
+
+@Composable
+private fun DialogButton(text: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier
+            .heightIn(min = MinTouchTarget)
+            .highVisibilityFocus(cornerRadius = 28.dp)
+    ) { Text(text, style = MaterialTheme.typography.labelLarge, color = VentureColors.Focus) }
 }
 
 @Composable

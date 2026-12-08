@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasImeAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasStateDescription
@@ -23,7 +24,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.venturewatch.companion.data.FavoritesRepository.Companion.MAX_FAVORITES
@@ -79,6 +82,27 @@ class LightsScreenTest {
     }
 
     @Test
+    fun favoritesCanBeRenamedForTheWatch() {
+        val renamed = mutableListOf<Pair<String, String?>>()
+        val named = kitchen.copy(watchName = "Cook")
+        show(state(favorites = listOf(named, porch)), LightsActions(rename = { id, n -> renamed += id to n }))
+        rule.onNodeWithText("On watch: Cook").assertIsDisplayed()
+        scrollTo(hasContentDescription("Name on watch, Porch"))
+        rule.onNodeWithContentDescription("Name on watch, Porch").assertHeightIsAtLeast(56.dp).performClick()
+        rule.onNodeWithText("Name on watch for Porch").assertExists()
+        val nameField = hasSetTextAction() and hasImeAction(ImeAction.Done) // not the search box
+        rule.onNode(nameField).performTextClearance()
+        rule.onNode(nameField).performTextInput("Front step")
+        rule.onNodeWithText("10 of 16 characters").assertExists()
+        rule.onNodeWithText("Save").performClick()
+        // Kitchen already has a name: the dialog offers to go back to Home Assistant's.
+        scrollTo(hasContentDescription("Name on watch, Kitchen"))
+        rule.onNodeWithContentDescription("Name on watch, Kitchen").performClick()
+        rule.onNodeWithText("Use the Home Assistant name").performClick()
+        assertEquals(listOf("light.porch" to "Front step", "light.kitchen" to null), renamed)
+    }
+
+    @Test
     fun othersAreFoundBySearchNotListed() {
         val front = LightUi(
             "lock.front_door", "Front Door", known = true, available = true, isOn = true,
@@ -87,8 +111,9 @@ class LightsScreenTest {
         show(state(others = listOf(bedroom, front)))
         // Not listed until searched for (or "Show all").
         rule.onNodeWithText("Bedroom").assertDoesNotExist()
-        scrollTo(hasText("Show all 2"))
         rule.onNode(hasSetTextAction()).assertHeightIsAtLeast(56.dp)
+        scrollTo(hasText("Show all 2"))
+        scrollTo(hasSetTextAction())
         searchFor("front")
         rule.onNodeWithText("1 match").assertIsDisplayed()
         rule.onNode(isToggleable() and hasText("Front Door")).assert(hasStateDescription("Locked"))

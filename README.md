@@ -63,6 +63,8 @@ In debug builds, `adb shell am broadcast -a com.venturewatch.companion.DEBUG_TES
 
 **Light control (T13).** `WatchCommandHandler` turns the watch's `cmd` messages into Home Assistant calls. `toggle` calls `light.toggle`. `set` calls `light.turn_off`, `light.turn_on` with `brightness_pct`, or plain `light.turn_on`. Brightness `set`s are coalesced per light in a 250 ms window. A light that isn't a favorite is acked `unknown_entity`, and an offline Home Assistant gives `ha_offline`. The watch shows the result only once HA's `state_changed` comes back as a `state` message. On the emulator, a change made in Home Assistant reached the Virtual Watch in about 0.2 s.
 
+**Names on the watch.** Long Home Assistant names get cut off on the watch. In the **Lights** tab, each favourite has a **Name on watch** button for a short name (up to 16 characters). It only changes what the watch shows. **Use the Home Assistant name** undoes it.
+
 **Light screen on the watch.** Hold a finger on a light in the watch's list to open its screen. It has brightness - and + (10% a tap), a big on/off button, and colour swatches (warm, cool, red, green, blue) for lights that support them.
 
 **Weather.** The watch's clock screen shows the current weather and the forecast (today and the next day, with highs and lows) from a Home Assistant weather entity. Pick it in **Settings → Weather on the watch**. See docs/ha-setup.md.

@@ -36,6 +36,13 @@ class WatchSyncMappingTest {
     }
 
     @Test
+    fun watchNameReplacesHaName() {
+        assertEquals("Office", WatchSync.entityInfo("light.a", e("light.a", "on"), alias = "Office").name)
+        assertEquals("Name", WatchSync.entityInfo("light.a", e("light.a", "on")).name)
+        assertEquals("Garage", WatchSync.entityInfo("switch.g", null, alias = "Garage").name)
+    }
+
+    @Test
     fun lockStates() {
         assertEquals(
             StateUpdate(0, "lock.a", on = true, st = "locked"),

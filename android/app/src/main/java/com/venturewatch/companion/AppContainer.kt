@@ -160,6 +160,7 @@ class AppContainer(context: Context) {
         lightControl = lightsRepository,
         haConnected = { haClient.state.value == HaConnectionState.Connected },
         allowUnlock = { lockSettings.allowWatchUnlock.first() },
+        watchNames = favoritesRepository.watchNames,
         weather = weatherRepository.report,
         log = eventLog::log
     )

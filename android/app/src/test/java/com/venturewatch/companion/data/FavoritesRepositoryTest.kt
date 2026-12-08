@@ -44,6 +44,21 @@ class FavoritesRepositoryTest {
     }
 
     @Test
+    fun watchNamesAreCleanedCappedAndCleared() {
+        val file = File(tmp.root, "n.preferences_pb")
+        withRepo(file) {
+            it.setWatchName("light.office", "  Office\n")
+            it.setWatchName("switch.garage", "Garage\tdoor opener for the car")
+        }
+        val names = withRepo(file) { it.watchNames.first() }
+        assertEquals("Office", names["light.office"])
+        assertEquals(16, names.getValue("switch.garage").codePointCount(0, names.getValue("switch.garage").length))
+        assertTrue(names.getValue("switch.garage").startsWith("Garage door"))
+        withRepo(file) { it.setWatchName("light.office", "  ") }
+        assertEquals(setOf("switch.garage"), withRepo(file) { it.watchNames.first() }.keys)
+    }
+
+    @Test
     fun refusesMoreThanMax() = withRepo { repo ->
         repeat(FavoritesRepository.MAX_FAVORITES) { assertTrue(repo.add("light.l$it")) }
         assertFalse(repo.add("light.extra"))
