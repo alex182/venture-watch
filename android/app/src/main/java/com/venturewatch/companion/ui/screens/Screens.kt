@@ -82,10 +82,3 @@ fun LogScreen() {
         )
     }
 }
-
-@Composable
-fun SettingsScreen() {
-    ScreenColumn(title = stringResource(R.string.nav_settings)) {
-        BodyText(stringResource(R.string.settings_placeholder))
-    }
-}

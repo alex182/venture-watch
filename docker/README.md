@@ -65,6 +65,10 @@ The watch appears through its stable path `/dev/serial/by-id/usb-1a86_USB_Single
 
 Run `scripts/emu-screenshot.sh > shot.png` from the host. There's no live view (VNC/scrcpy) yet; add one if screenshots stop being enough.
 
+## Rebuilding the image
+
+After `docker compose build dev`, the next `docker compose up` (which every script runs) **replaces** the `dev` container. That stops a running emulator; run `scripts/emu-start.sh` again. The AVD, Gradle and PlatformIO caches are volumes, so they survive.
+
 ## Caches
 
 The named volumes `gradle-cache`, `platformio-cache` and `android-avd` survive `docker compose down`. To wipe them, run `docker compose down -v`.

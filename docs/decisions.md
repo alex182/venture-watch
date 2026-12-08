@@ -1,0 +1,29 @@
+# Decisions
+
+Short records of choices that someone might otherwise question later.
+
+## D1. HTTP vs HTTPS to Home Assistant (T5)
+
+**Decision:** The app requires `https://` by default. Plain `http://` works only after the user turns on **Allow unencrypted connection (HTTP)** in Settings. While HTTP is in use, a visible warning card explains the risk. The network security config allows cleartext at the platform level in **all** builds; the app enforces the rule itself.
+
+**Why:** Many Home Assistant installs are reachable only by `http://<lan-ip>:8123`. If release builds blocked cleartext in the network security config, those users couldn't use the app at all, and that config can't be changed at runtime. A debug-only config, as the ticket first suggested, would also hide this behavior from testing. Enforcing the rule in the app gives the safe default (HTTPS) with an explicit, informed opt-out. Tests cover it: `SettingsViewModelTest`.
+
+**Dev instance:** `http://homeassistant:8123` needs the setting turned on. T16's debug configuration receiver turns it on.
+
+## D2. Token storage: Android Keystore AES-GCM, not security-crypto (T5)
+
+**Decision:** The HA token is encrypted with AES-256-GCM, using a non-exportable key in the Android Keystore (`AndroidKeystoreKey`). The ciphertext is stored in a separate DataStore file (`secrets`). Each value is bound to its name as additional authenticated data (AAD), so ciphertexts can't be swapped between names. If decryption fails (for example because the key was lost after a device restore), the token is treated as absent and the user re-enters it. `android:allowBackup="false"` keeps the ciphertext out of backups anyway.
+
+**Why:** `androidx.security:security-crypto` 1.1.0 marks `EncryptedSharedPreferences` and `MasterKey` as `@Deprecated` (verified on 2026-12-08 by inspecting the AAR's bytecode). Tink would work but is a large dependency for one string. The encryption code takes its key as a parameter, so JVM unit tests use a software AES key, and an instrumented test covers the real Keystore.
+
+## D3. Navigation at large font sizes (T4)
+
+**Decision:** Above font scale 1.3, the five-item bottom bar becomes a single full-width **Menu: <current screen>** button. It opens a dialog with large buttons for each screen, and the current one is marked by color, a check mark and the text "(current)".
+
+**Why:** At 200% text, five labels can't fit across a phone, and they would be cut off or shrunk. Low-vision users are exactly the people who use large text.
+
+## D4. Never put the token on an adb command line (T5, applies to T16)
+
+**Finding:** While testing T5, typing the token with `adb shell input text <token>` put the token into the device log. `adbd` logs every shell command it runs (`adbd service requested 'shell,v2,raw:input text …'`). The app itself logs nothing containing the token: we checked logcat and the app's DataStore files, which hold only ciphertext.
+
+**Rule:** Scripts must never pass the token as an adb argument, so no `am broadcast --es token …` either. T16's debug configuration should `adb push` the token to a file and have the debug-only receiver read it and then delete it.

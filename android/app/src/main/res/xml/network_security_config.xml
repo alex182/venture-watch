@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext is permitted at the platform level so the in-app setting
+  "Allow unencrypted connection (HTTP)" can work for LAN-only Home Assistant
+  installs. The app itself refuses http:// URLs unless the user turns that
+  setting on. See docs/decisions.md (D1).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -18,7 +18,7 @@ kotlin {
 
 dependencies {
     api(libs.kotlinx.coroutines.core)
-    implementation(libs.okhttp)
+    api(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)

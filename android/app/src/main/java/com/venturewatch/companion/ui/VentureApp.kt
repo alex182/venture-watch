@@ -46,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -62,13 +64,15 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.venturewatch.companion.R
+import com.venturewatch.companion.VentureApplication
 import com.venturewatch.companion.ui.components.BigButton
 import com.venturewatch.companion.ui.components.highVisibilityFocus
 import com.venturewatch.companion.ui.screens.HomeScreen
 import com.venturewatch.companion.ui.screens.LightsScreen
 import com.venturewatch.companion.ui.screens.LogScreen
-import com.venturewatch.companion.ui.screens.SettingsScreen
 import com.venturewatch.companion.ui.screens.WatchScreen
+import com.venturewatch.companion.ui.settings.SettingsScreen
+import com.venturewatch.companion.ui.settings.SettingsViewModel
 import com.venturewatch.companion.ui.theme.MinTouchTarget
 import com.venturewatch.companion.ui.theme.VentureColors
 
@@ -126,7 +130,13 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
             composable(Destination.Lights.route) { LightsScreen(onOpenSettings = { go(Destination.Settings) }) }
             composable(Destination.Watch.route) { WatchScreen() }
             composable(Destination.Log.route) { LogScreen() }
-            composable(Destination.Settings.route) { SettingsScreen() }
+            composable(Destination.Settings.route) {
+                val container = (LocalContext.current.applicationContext as VentureApplication).container
+                val vm: SettingsViewModel = viewModel {
+                    SettingsViewModel(container.settingsRepository, container.apiChecker)
+                }
+                SettingsScreen(vm)
+            }
         }
     }
 }
