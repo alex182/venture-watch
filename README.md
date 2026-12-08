@@ -51,6 +51,8 @@ In debug builds, `adb shell am broadcast -a com.venturewatch.companion.DEBUG_TES
 
 **Light control (T13).** `WatchCommandHandler` turns the watch's `cmd` messages into Home Assistant calls. `toggle` calls `light.toggle`. `set` calls `light.turn_off`, `light.turn_on` with `brightness_pct`, or plain `light.turn_on`. Brightness `set`s are coalesced per light in a 250 ms window. A light that isn't a favorite is acked `unknown_entity`, and an offline Home Assistant gives `ha_offline`. The watch shows the result only once HA's `state_changed` comes back as a `state` message. On the emulator, a change made in Home Assistant reached the Virtual Watch in about 0.2 s.
 
+**Log (T14).** The **Log** tab shows the last 500 events, newest first. They cover Home Assistant connection changes, light events from HA, every message sent to the watch and its result, commands from the watch, notifications (received, queued, delivered) and errors. Events are kept in memory only (`EventLog`). Filter chips show one category at a time. **Share log** sends plain text through the share sheet, with the HA host replaced by `[ha-host]` unless you turn that off. The token is removed from each line before it is stored: the saved token is registered as a secret, and anything shaped like a Bearer token, `access_token` field or JWT is masked too. `EventLogTest` scans every formatted line for it. Lines are also mirrored to logcat under the tags `VentureHA`, `VentureWATCH`, `VentureNOTIFY`, `VentureCMD` and `VentureERROR`.
+
 Versions: AGP 9.5.3 (built-in Kotlin, so no `kotlin-android` plugin), Kotlin 2.5.0, Compose BOM 2026.12.00, compileSdk 37.2 (Compose 1.13 needs 37.1 or later), minSdk 26.
 
 ## Emulator

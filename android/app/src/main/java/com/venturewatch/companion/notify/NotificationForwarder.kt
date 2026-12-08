@@ -31,7 +31,8 @@ class NotificationForwarder(
     private val store: NotifyStore? = null,
     private val onForwarded: (Notify) -> Unit = {},
     private val phone: PhoneNotifications? = null,
-    private val log: (String) -> Unit = {}
+    private val log: (String) -> Unit = {},
+    private val logError: (String) -> Unit = log
 ) {
     private val mutex = Mutex()
     private val queue = NotifyQueue(clockMs = clockMs)
@@ -68,7 +69,7 @@ class NotificationForwarder(
             is HaNotifyRequest.Invalid -> log("ignored ${NotifyMapping.EVENT_TYPE}: ${r.reason}")
 
             is HaNotifyRequest.Clear -> {
-                log("clear tag=${r.tag}")
+                log("from HA: clear tag ${r.tag}")
                 phone?.cancel(r.tag)
                 mutex.withLock {
                     queue.clear(r.tag)
@@ -78,12 +79,14 @@ class NotificationForwarder(
             }
 
             is HaNotifyRequest.Show -> {
-                log("notify prio=${r.notify.prio} tag=${r.notify.tag}")
+                log("from HA: \"${r.notify.title.take(40)}\" prio ${r.notify.prio}, tag ${r.notify.tag ?: "none"}")
                 phone?.show(r.notify)
-                mutex.withLock {
+                val waiting = mutex.withLock {
                     queue.add(r.notify)
                     persist()
+                    queue.size
                 }
+                if (!ready) log("watch not connected: kept in the queue ($waiting waiting)")
                 flush()
             }
         }
@@ -96,7 +99,7 @@ class NotificationForwarder(
             val msg = next.toMessage()
             when (val result = send(msg)) {
                 SendResult.Ok -> {
-                    log("delivered to the watch: tag=${msg.tag} queued ${clockMs() - next.queuedAtMs} ms")
+                    log("delivered to the watch: \"${msg.title.take(40)}\" after ${clockMs() - next.queuedAtMs} ms")
                     queue.remove(next)
                     changed = true
                     onForwarded(msg)
@@ -109,7 +112,7 @@ class NotificationForwarder(
 
                 is SendResult.Rejected -> {
                     // The watch refused it (e.g. bad_field): sending again won't help.
-                    log("watch rejected a notification: $result")
+                    logError("watch rejected a notification: $result")
                     queue.remove(next)
                     changed = true
                 }
@@ -133,7 +136,7 @@ class NotificationForwarder(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log("could not save the queue: ${e::class.simpleName}: ${e.message}")
+            logError("could not save the queue: ${e::class.simpleName}: ${e.message}")
         }
     }
 }

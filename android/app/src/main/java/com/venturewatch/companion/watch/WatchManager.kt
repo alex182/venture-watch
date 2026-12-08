@@ -3,6 +3,8 @@ package com.venturewatch.companion.watch
 import com.venturewatch.companion.data.SavedWatch
 import com.venturewatch.companion.data.TransportKind
 import com.venturewatch.companion.data.WatchSettingsRepository
+import com.venturewatch.companion.diag.LogCategory
+import com.venturewatch.companion.diag.Summaries
 import com.venturewatch.protocol.WatchMessage
 import com.venturewatch.transport.SendResult
 import com.venturewatch.transport.WatchLinkState
@@ -30,7 +32,9 @@ class WatchManager(
     private val settings: WatchSettingsRepository,
     val virtual: FakeWatchTransport,
     private val bluetooth: WatchTransport,
-    defaultKind: TransportKind
+    defaultKind: TransportKind,
+    /** Each message sent to the watch, with its result (T14 log). */
+    private val log: (LogCategory, String) -> Unit = { _, _ -> }
 ) {
     val kind: StateFlow<TransportKind> = settings.transport.stateIn(scope, SharingStarted.Eagerly, defaultKind)
 
@@ -92,7 +96,10 @@ class WatchManager(
         }
     }
 
-    suspend fun send(msg: WatchMessage): SendResult = active.value.send(msg)
+    suspend fun send(msg: WatchMessage): SendResult = active.value.send(msg).also { r ->
+        val category = if (r == SendResult.TimedOut) LogCategory.Error else LogCategory.Watch
+        log(category, "to watch: ${Summaries.message(msg)}: ${Summaries.result(r)}")
+    }
 
     suspend fun respond(to: WatchMessage, ok: Boolean, err: String? = null) = active.value.respond(to, ok, err)
 }

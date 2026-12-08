@@ -76,7 +76,7 @@ adb shell am broadcast -a $pkg.DEBUG_CONFIGURE -n $pkg/.debug.DebugConfigureRece
   --es url http://<host LAN IP>:8123 --ez allow_http true
 ```
 
-In the app, go to **Watch → Bluetooth watch → Search**, pick `VentureWatch-XXXX`, then **Connect**. "Send a test notification" shows on the watch. The side button (or serial `t`) sends a `cmd`. Both appear in `adb logcat -s VentureBle VentureWatchSync` and on the watch's serial log (`scripts/watch-monitor.sh`).
+In the app, go to **Watch → Bluetooth watch → Search**, pick `VentureWatch-XXXX`, then **Connect**. "Send a test notification" shows on the watch. The side button (or serial `t`) sends a `cmd`. Both appear in the **Log** tab (or `adb logcat -s VentureWATCH VentureCMD VentureERROR`) and on the watch's serial log (`scripts/watch-monitor.sh`).
 
 ### When the host's Bluetooth is flaky
 

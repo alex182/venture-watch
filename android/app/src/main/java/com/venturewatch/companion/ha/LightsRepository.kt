@@ -21,7 +21,12 @@ import kotlinx.serialization.json.put
  * `state_changed` events after that. The UI and the watch only ever show this state
  * (no optimistic updates). Shared by the Lights screen (T7) and the watch pipeline (T13).
  */
-class LightsRepository(private val client: HaWebSocketClient, private val scope: CoroutineScope) : LightControl {
+class LightsRepository(
+    private val client: HaWebSocketClient,
+    private val scope: CoroutineScope,
+    /** Each light `state_changed` from HA, summarized (T14 log). */
+    private val onEvent: (String) -> Unit = {}
+) : LightControl {
     private val _lights = MutableStateFlow<Map<String, EntityState>>(emptyMap())
     val lights: StateFlow<Map<String, EntityState>> = _lights.asStateFlow()
 
@@ -30,8 +35,15 @@ class LightsRepository(private val client: HaWebSocketClient, private val scope:
             client.subscribeEvents("state_changed").collect { event ->
                 val change = event.asStateChanged() ?: return@collect
                 if (!change.entityId.startsWith("light.")) return@collect
+                val new = change.newState
+                onEvent(
+                    "HA event: ${change.entityId} " + when {
+                        new == null -> "removed"
+                        new.isOn -> "on" + (percentOf(new)?.let { " $it%" } ?: "")
+                        else -> new.state
+                    }
+                )
                 _lights.update { map ->
-                    val new = change.newState
                     if (new == null) map - change.entityId else map + (change.entityId to new)
                 }
             }

@@ -13,6 +13,10 @@ import com.venturewatch.companion.data.FavoritesRepository
 import com.venturewatch.companion.data.SecretStore
 import com.venturewatch.companion.data.SettingsRepository
 import com.venturewatch.companion.data.WatchSettingsRepository
+import com.venturewatch.companion.diag.EventLog
+import com.venturewatch.companion.diag.LogCategory
+import com.venturewatch.companion.diag.LogFormat
+import com.venturewatch.companion.diag.Summaries
 import com.venturewatch.companion.ha.HaConnectionManager
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.companion.ha.connectionWanted
@@ -26,6 +30,7 @@ import com.venturewatch.companion.watch.WatchSync
 import com.venturewatch.ha.HaConnectionState
 import com.venturewatch.ha.HaRestClient
 import com.venturewatch.ha.HaWebSocketClient
+import com.venturewatch.transport.LinkEvent
 import com.venturewatch.transport.WatchLinkState
 import com.venturewatch.transport.ble.AndroidGattFactory
 import com.venturewatch.transport.ble.BleScanner
@@ -37,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 private val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -55,6 +61,9 @@ class AppContainer(context: Context) {
 
     val settingsRepository = SettingsRepository(app.settingsStore, secretStore)
 
+    /** Diagnostics for the Log tab (T14). Lines are scrubbed of the HA token before they are kept. */
+    val eventLog = EventLog(sink = { android.util.Log.i("Venture" + LogFormat.tag(it.category), it.text) })
+
     val haRestClient = HaRestClient(httpClient)
 
     val apiChecker = ApiChecker { url, token -> haRestClient.checkApi(url, token) }
@@ -66,7 +75,7 @@ class AppContainer(context: Context) {
 
     val favoritesRepository = FavoritesRepository(app.settingsStore)
 
-    val lightsRepository = LightsRepository(haClient, appScope)
+    val lightsRepository = LightsRepository(haClient, appScope, onEvent = { eventLog.log(LogCategory.Ha, it) })
 
     /** True while an activity of the app is started (on screen). Set by MainActivity. */
     val uiVisible = MutableStateFlow(false)
@@ -92,8 +101,11 @@ class AppContainer(context: Context) {
     val bleTransport = BleWatchTransport(
         appScope,
         AndroidGattFactory(app),
-        onEvent = { android.util.Log.i("VentureBle", it.toString()) },
-        onLog = { android.util.Log.i("VentureBle", it) }
+        onEvent = { e ->
+            val bad = e is LinkEvent.BadMessage || e is LinkEvent.FrameRejected
+            eventLog.log(if (bad) LogCategory.Error else LogCategory.Watch, "watch link: $e")
+        },
+        onLog = { eventLog.log(LogCategory.Watch, "bluetooth: $it") }
     )
 
     val watchManager = WatchManager(
@@ -101,7 +113,8 @@ class AppContainer(context: Context) {
         watchSettings,
         virtual = virtualWatch,
         bluetooth = bleTransport,
-        defaultKind = watchSettings.default
+        defaultKind = watchSettings.default,
+        log = eventLog::log
     )
 
     val notifyStore = NotifyStore(app.settingsStore)
@@ -117,7 +130,8 @@ class AppContainer(context: Context) {
         store = notifyStore,
         onForwarded = { bridgeStatus.notificationForwarded(LastNotification(it.title, System.currentTimeMillis())) },
         phone = phoneNotifications,
-        log = { android.util.Log.i("VentureNotify", it) }
+        log = { eventLog.log(LogCategory.Notify, it) },
+        logError = { eventLog.log(LogCategory.Error, it) }
     )
 
     val watchSync = WatchSync(
@@ -128,10 +142,36 @@ class AppContainer(context: Context) {
         status = bridgeStatus,
         onReady = { notificationForwarder.onWatchReady() },
         lightControl = lightsRepository,
-        haConnected = { haClient.state.value == HaConnectionState.Connected }
+        haConnected = { haClient.state.value == HaConnectionState.Connected },
+        log = eventLog::log
     )
 
     fun start() {
+        // Register the token before anything can log, and again whenever it is replaced.
+        appScope.launch {
+            settingsRepository.settings.map { it.hasToken }.collect {
+                settingsRepository.token()?.let(eventLog::addSecret)
+            }
+        }
+        appScope.launch {
+            haClient.state.collect {
+                val failed = it is HaConnectionState.AuthFailed
+                val where = if (it ==
+                    HaConnectionState.Connecting
+                ) {
+                    " to ${settingsRepository.current().baseUrl}"
+                } else {
+                    ""
+                }
+                eventLog.log(if (failed) LogCategory.Error else LogCategory.Ha, Summaries.ha(it) + where)
+            }
+        }
+        appScope.launch {
+            watchManager.state.collect {
+                val failed = it is WatchLinkState.Failed
+                eventLog.log(if (failed) LogCategory.Error else LogCategory.Watch, Summaries.watch(it))
+            }
+        }
         lightsRepository.start()
         haConnectionManager.start()
         watchSync.start()

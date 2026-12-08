@@ -75,7 +75,7 @@ import com.venturewatch.companion.ui.components.highVisibilityFocus
 import com.venturewatch.companion.ui.home.HomeRoute
 import com.venturewatch.companion.ui.lights.LightsScreen
 import com.venturewatch.companion.ui.lights.LightsViewModel
-import com.venturewatch.companion.ui.screens.LogScreen
+import com.venturewatch.companion.ui.log.LogRoute
 import com.venturewatch.companion.ui.settings.NotificationSettingsSection
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
@@ -186,7 +186,9 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                     )
                 }
             }
-            composable(Destination.Log.route) { LogScreen() }
+            composable(Destination.Log.route) {
+                LogRoute((LocalContext.current.applicationContext as VentureApplication).container)
+            }
             composable(Destination.Settings.route) {
                 val container = (LocalContext.current.applicationContext as VentureApplication).container
                 val vm: SettingsViewModel = viewModel {

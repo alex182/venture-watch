@@ -5,6 +5,8 @@ import com.venturewatch.companion.bridge.BridgeStatus
 import com.venturewatch.companion.bridge.LastCommand
 import com.venturewatch.companion.bridge.LastNotification
 import com.venturewatch.companion.data.FavoritesRepository
+import com.venturewatch.companion.diag.LogCategory
+import com.venturewatch.companion.diag.Summaries
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.ha.EntityState
 import com.venturewatch.protocol.Ack
@@ -45,7 +47,8 @@ class WatchSync(
     /** Called after each connect, once time, favorites and states are sent (§6 steps 5-7). */
     private val onReady: suspend () -> Unit = {},
     lightControl: LightControl? = null,
-    haConnected: () -> Boolean = { false }
+    haConnected: () -> Boolean = { false },
+    private val log: (LogCategory, String) -> Unit = { _, text -> Log.i(TAG, text) }
 ) {
     private val commands = WatchCommandHandler(
         scope,
@@ -54,8 +57,12 @@ class WatchSync(
         haConnected = { lightControl != null && haConnected() },
         respond = { cmd, ok, err -> watch.respond(cmd, ok, err) },
         onResult = { cmd, ok, err ->
-            Log.i(TAG, "cmd ${cmd.op} ${cmd.eid}: ${if (ok) "ok" else err}")
             val name = lights.first()[cmd.eid]?.displayName ?: cmd.eid
+            if (ok) {
+                log(LogCategory.Command, "${Summaries.message(cmd)} ($name): done")
+            } else {
+                log(LogCategory.Error, "${Summaries.message(cmd)} ($name) failed: $err")
+            }
             status?.commandHandled(LastCommand(name, cmd.op.name, ok, err, clockMs()))
         }
     )
@@ -64,10 +71,10 @@ class WatchSync(
         scope.launch {
             watch.incoming.collect { msg ->
                 if (msg is Command) {
-                    Log.i(TAG, "from watch: cmd ${msg.op} ${msg.eid} on=${msg.on} bri=${msg.bri}")
+                    log(LogCategory.Command, "from watch: ${Summaries.message(msg)}")
                     commands.handle(msg)
                 } else {
-                    Log.i(TAG, "from watch: unexpected ${msg::class.simpleName}")
+                    log(LogCategory.Error, "from watch, not expected: ${Summaries.message(msg)}")
                     watch.respond(msg, ok = false, err = Ack.ERR_UNKNOWN_TYPE)
                 }
             }
@@ -101,7 +108,6 @@ class WatchSync(
             for (id in favIds) {
                 val update = stateOf(id, all[id] ?: continue)
                 if (sentStates[id] != update) {
-                    Log.i(TAG, "state to watch: $id on=${update.on} bri=${update.bri}")
                     watch.send(update)
                     sentStates[id] = update
                 }
