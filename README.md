@@ -18,6 +18,19 @@ cd docker && docker compose build dev && docker compose up -d dev
 | `watch-fw/` | minimal watch firmware stub (T15) |
 | `docs/` | protocol and setup docs |
 
+## Android app
+
+```bash
+cd docker
+docker compose exec -w /workspace/android dev ./gradlew build                        # compile, unit tests, ktlint
+docker compose exec -w /workspace/android dev ./gradlew :app:connectedDebugAndroidTest # UI + accessibility tests on the emulator
+docker compose exec -w /workspace/android dev ./gradlew ktlintFormat                 # fix formatting
+```
+
+The UI is dark-only and built for low vision. The rules are in the tickets' section 0: 7:1 text contrast, text at least 18sp, touch targets at least 56dp, TalkBack labels, and working at 200% font size. A unit test checks every color pair (`ContrastTest`). The emulator UI tests run with Compose accessibility checks on, at normal and 200% font size. When the font scale is above 1.3, the bottom bar becomes a single **Menu** button.
+
+Versions: AGP 9.5.3 (built-in Kotlin, so no `kotlin-android` plugin), Kotlin 2.5.0, Compose BOM 2026.12.00, compileSdk 37.2 (Compose 1.13 needs 37.1 or later), minSdk 26.
+
 ## Emulator
 
 ```bash

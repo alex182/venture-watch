@@ -14,7 +14,7 @@ Versions were checked on 2026-12-08 against Google's SDK index and services.grad
 | JDK | OpenJDK 21 | AGP 9.x needs JDK 17 or later, and the AGP 9.3 notes report a lint crash on JDK 17 |
 | cmdline-tools | 24.0 (build 17093898, SHA-1 checked) | latest stable |
 | platform-tools / emulator | latest stable at build time | |
-| Platform / build-tools | `android-37.0` / `37.0.0` | latest stable API; 38 is still beta |
+| Platform / build-tools | `android-37.2` / `37.0.0` | latest stable minor API; Compose 1.13 needs 37.1 or later to compile; 38 is still beta |
 | System image | `system-images;android-37.0;google_apis;x86_64` | for T3 |
 | Gradle | 9.9.3 (SHA-256 checked) | only for generating the project's wrapper in T4; builds use `./gradlew` |
 | PlatformIO, esptool | latest from PyPI, in `/opt/pio` | watch firmware (T15) |

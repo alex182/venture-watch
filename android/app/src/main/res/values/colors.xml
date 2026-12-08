@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Keep in sync with ui/theme/Color.kt -->
+    <color name="background">#FF101114</color>
+    <color name="icon_foreground">#FFFF9E99</color>
+</resources>

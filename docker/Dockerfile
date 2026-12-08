@@ -8,7 +8,8 @@ ARG USER_GID=1000
 ARG JDK_VERSION=21
 ARG CMDLINE_TOOLS_BUILD=17093898
 ARG CMDLINE_TOOLS_SHA1=004febf4fc1c08a429c3a8bb9811ce5b48c69652
-ARG ANDROID_PLATFORM=platforms;android-37.0
+# 37.2 (minor SDK): Compose 1.13 requires compileSdk 37.1 or later.
+ARG ANDROID_PLATFORM=platforms;android-37.2
 ARG ANDROID_BUILD_TOOLS=build-tools;37.0.0
 ARG ANDROID_SYSTEM_IMAGE=system-images;android-37.0;google_apis;x86_64
 
