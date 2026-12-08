@@ -12,6 +12,11 @@ A small test firmware for the **LilyGO T-Watch 2020 V3**. It speaks the BLE prot
   - **Single press:** sends `cmd toggle` for the selected item. It acts 0.5 s after the press, once it's clear that no second press is coming. If the item is a **locked lock**, the first press only shows "Press again" and sends nothing. A second single press within 5 s unlocks it. Locking takes one press. Serial `t` acts on the selected item at once, and serial `b` acts like one press.
   - **Long press** (about 1.5 s, the AXP202's long-press interrupt): on the clock screen, opens the Venture screen. On the Venture screen, selects the next item. Serial `n` does the same.
   - **Double press** (two presses within 0.5 s): switches between the clock screen and the Venture screen. Serial `d` does the same.
+- **Touchscreen** (FT6336 at I2C 0x38 on its own bus, polled every 15 ms; a gesture counts when the finger lifts):
+  - **Swipe up / swipe down** on the Venture screen: the next / previous item, wrapping around. Serial `u` and `v`.
+  - **Tap the item** (the bottom part of the Venture screen, below the second line): the same as a single press, including "Press again" for a locked lock. Taps higher up do nothing. Serial `p`.
+  - **Swipe left or right:** switches between the clock and Venture screens. On the clock screen a tap opens the Venture screen too. Serial `w`.
+  - A tap moves under 24 px in under 0.7 s. A swipe moves at least 50 px, mostly along one axis, within 1 s. Anything else, such as a slow drag, a diagonal, or a sleeve resting on the screen, does nothing (`vw::classifyGesture`, unit-tested). Every gesture is logged, for example `EV swipe up (touch) at 118,190`. Each touch logs `EV touch down at x,y`, and serial `r` prints the chip's registers (chip id 0x64 is an FT6336U). At boot the chip needs about 300 ms after its reset pulse. Read earlier, it acknowledges but returns only zeros.
 - **Screens:** white and yellow on black, at most 4 items each.
   - **Clock** (the default): the time in bold at about 68 px, the date, the phone link (a filled or hollow circle plus words), and "New: <title>" while a notification is unseen.
   - **Venture** (after a double press): clock, phone link, the newest notification, and the selected item: its name, then its state in words ("On 40%", "Off", "Locked", "Jammed"...) with a filled (on or locked) or hollow circle. An item changes on screen only when a `state` arrives. Until then it shows "Sending...", or "Not sent" if the phone refused or never answered. "Unlock off" means the phone has unlocking from the watch turned off.
@@ -27,6 +32,7 @@ These are taken from LilyGO's `TTGO_TWatch_Library`, `src/board/twatch2020_v3.h`
 
 | Function | Pin |
 |---|---|
+| Touch FT6336 (I2C 0x38): SDA, SCL, INT, RST | 23, 32, 38 (unused, polled), 14. With rotation 2 the touch axes match the screen |
 | ST7789 240×240: MOSI, SCLK, CS, DC | 19, 18, 5, 27 (no MISO, no RST). Rotation 2, no inversion |
 | Backlight | GPIO 15 **and** AXP202 LDO2 at 3.3 V |
 | AXP202 (I2C SDA, SCL; IRQ) | 21, 22; GPIO 35, active low |

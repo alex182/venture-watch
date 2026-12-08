@@ -1,12 +1,13 @@
 // Venture Watch minimal firmware stub (T15): a NimBLE GATT server that speaks
 // protocol v1 (docs/protocol.md) on the LilyGO T-Watch 2020 V3. A test stub,
-// not the Phase 2 firmware: one screen, the side button and a serial console.
+// not the Phase 2 firmware: two screens, the side button, touch and a serial console.
 //
 // Serial (115200 baud): every reassembled message is logged as "RX <json>" and
 // every sent one as "TX <json>". Commands, each followed by Enter:
 //   t  send "cmd toggle" for the first light (same as a side-button press)
 //   s  dump the screen as base64 RGB332 (scripts/watch-screenshot.py)
 //   i  print status        h  help
+//   u/v  swipe up/down      p  tap the selected item   w  swipe sideways
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <NimBLEDevice.h>
@@ -30,6 +31,11 @@ constexpr int kPinMotor = 4;     // twatch2020_v3.h MOTOR_PIN
 constexpr int kPinAxpIrq = 35;   // twatch2020_v3.h AXP202_INT (active low)
 constexpr int kPinI2cSda = 21;   // SEN_SDA
 constexpr int kPinI2cScl = 22;   // SEN_SCL
+// Touch panel (FT6336, I2C 0x38) on its own bus: twatch2020_v3.h TOUCH_*.
+constexpr int kPinTouchSda = 23;
+constexpr int kPinTouchScl = 32;
+constexpr int kPinTouchRst = 14;
+constexpr uint8_t kTouchAddr = 0x38;
 
 constexpr uint32_t kAckTimeoutMs = 2000;
 constexpr uint8_t kMaxAttempts = 4;  // first send + 3 retries
@@ -184,6 +190,16 @@ bool pressPending = false;
 uint32_t firstPressAt = 0;
 void onButtonPress(const char* source);
 void onLongPress(const char* source);
+void onGesture(vw::Gesture g, int x, int y, const char* source);
+int touchReg(uint8_t reg);
+
+// Touch: polled every kTouchPollMs; a gesture is classified when the finger lifts.
+constexpr uint32_t kTouchPollMs = 15;
+constexpr int kControlTop = 178;  // taps below this line act on the selected control
+bool touchOk = false;
+bool touchDown = false;
+int touchStartX = 0, touchStartY = 0, touchLastX = 0, touchLastY = 0;
+uint32_t touchStartAt = 0, lastTouchPoll = 0;
 
 // Vibration: alternating on/off durations in ms, ended by 0.
 const uint16_t kVibNormal[] = {250, 0};
@@ -854,9 +870,9 @@ void dumpScreen() {
 }
 
 void printStatus() {
-  Serial.printf("EV status: %s, connected=%d hello=%d mtu=%u lights=%u notifs=%u bat=%d\n", deviceName, connected,
+  Serial.printf("EV status: %s, connected=%d hello=%d mtu=%u lights=%u notifs=%u bat=%d touch=%d\n", deviceName, connected,
                 phoneHello, mtu, static_cast<unsigned>(entityCount), static_cast<unsigned>(notifCount),
-                batteryPercent());
+                batteryPercent(), touchOk);
 }
 
 void handleSerial() {
@@ -878,11 +894,22 @@ void handleSerial() {
       onButtonPress("serial");  // like one side-button press
     } else if (serialLine == "n") {
       onLongPress("serial");  // like a long press
+    } else if (serialLine == "r") {
+      Serial.printf("EV touch chip 0x%02X vendor 0x%02X mode %d points %d\n", touchReg(0xA3), touchReg(0xA8),
+                    touchReg(0xA4), touchReg(0x02));
+    } else if (serialLine == "u") {
+      onGesture(vw::Gesture::SwipeUp, 120, 200, "serial");
+    } else if (serialLine == "v") {
+      onGesture(vw::Gesture::SwipeDown, 120, 100, "serial");
+    } else if (serialLine == "p") {
+      onGesture(vw::Gesture::Tap, 120, 210, "serial");  // tap the control
+    } else if (serialLine == "w") {
+      onGesture(vw::Gesture::SwipeLeft, 200, 120, "serial");
     } else if (serialLine == "d") {
       onButtonPress("serial");  // like a double press
       onButtonPress("serial");
     } else if (serialLine == "h") {
-      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (next item), d = double press, s = screenshot, i = status");
+      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (next item), r = touch chip registers, u/v = swipe up/down, p = tap control, w = swipe sideways, d = double press, s = screenshot, i = status");
     }
     serialLine = "";
   }
@@ -919,6 +946,18 @@ void runButtonTimer() {
   }
 }
 
+// Move the selection by delta (+1 next, -1 previous), wrapping around.
+void selectItem(int delta, const char* how) {
+  if (entityCount == 0) return;
+  const int n = static_cast<int>(entityCount);
+  sel = static_cast<size_t>(((static_cast<int>(sel) + delta) % n + n) % n);
+  confirmIdx = -1;
+  cmdUi = CmdUi::None;
+  Serial.printf("EV %s: item %u of %u %s\n", how, static_cast<unsigned>(sel + 1), static_cast<unsigned>(entityCount),
+                entities[sel].eid);
+  dirty = true;
+}
+
 // Long press: on the clock, open the Venture screen; there, select the next item.
 void onLongPress(const char* source) {
   pressPending = false;
@@ -926,13 +965,79 @@ void onLongPress(const char* source) {
     switchScreen();
     return;
   }
-  if (entityCount == 0) return;
-  sel = (sel + 1) % entityCount;
-  confirmIdx = -1;
-  cmdUi = CmdUi::None;
-  Serial.printf("EV long press (%s): item %u of %u %s\n", source, static_cast<unsigned>(sel + 1),
-                static_cast<unsigned>(entityCount), entities[sel].eid);
-  dirty = true;
+  char how[32];
+  snprintf(how, sizeof(how), "long press (%s)", source);
+  selectItem(1, how);
+}
+
+// Clock screen: a tap or a sideways swipe opens the Venture screen.
+// Venture screen: swipe up for the next control, down for the previous one, tap
+// the control (bottom part) to toggle it, swipe sideways for the clock.
+void onGesture(vw::Gesture g, int x, int y, const char* source) {
+  Serial.printf("EV %s (%s) at %d,%d\n", vw::gestureName(g), source, x, y);
+  if (g == vw::Gesture::None) return;
+  pressPending = false;
+  const bool sideways = g == vw::Gesture::SwipeLeft || g == vw::Gesture::SwipeRight;
+  if (currentScreen == Screen::Clock) {
+    if (g == vw::Gesture::Tap || sideways) switchScreen();
+    return;
+  }
+  if (sideways) {
+    switchScreen();
+  } else if (g == vw::Gesture::SwipeUp) {
+    selectItem(1, "swipe up");
+  } else if (g == vw::Gesture::SwipeDown) {
+    selectItem(-1, "swipe down");
+  } else if (g == vw::Gesture::Tap && y >= kControlTop) {
+    requestToggle(source);
+  }
+}
+
+// Reads one FT6336 register; -1 if the bus read fails.
+int touchReg(uint8_t reg) {
+  Wire1.beginTransmission(kTouchAddr);
+  Wire1.write(reg);
+  if (Wire1.endTransmission() != 0) return -1;
+  if (Wire1.requestFrom(kTouchAddr, static_cast<uint8_t>(1)) != 1) return -1;
+  return Wire1.read();
+}
+
+// FT6336 registers 0x02..0x06: touch count, then X and Y (12 bits each).
+bool readTouch(int& x, int& y) {
+  Wire1.beginTransmission(kTouchAddr);
+  Wire1.write(0x02);
+  if (Wire1.endTransmission(false) != 0) return false;
+  if (Wire1.requestFrom(kTouchAddr, static_cast<uint8_t>(5)) != 5) return false;
+  uint8_t b[5];
+  for (uint8_t& v : b) v = Wire1.read();
+  const uint8_t count = b[0] & 0x0F;
+  if (count == 0 || count > 2) return false;
+  // With tft rotation 2 the panel's axes match the screen (TTGO.h getTouch).
+  x = constrain(((b[1] & 0x0F) << 8) | b[2], 0, 239);
+  y = constrain(((b[3] & 0x0F) << 8) | b[4], 0, 239);
+  return true;
+}
+
+void pollTouch() {
+  if (!touchOk || millis() - lastTouchPoll < kTouchPollMs) return;
+  lastTouchPoll = millis();
+  int x = 0, y = 0;
+  if (readTouch(x, y)) {
+    if (!touchDown) {
+      touchDown = true;
+      touchStartX = x;
+      touchStartY = y;
+      touchStartAt = millis();
+      Serial.printf("EV touch down at %d,%d\n", x, y);
+    }
+    touchLastX = x;
+    touchLastY = y;
+  } else if (touchDown) {
+    touchDown = false;
+    const vw::Gesture g =
+        vw::classifyGesture(touchLastX - touchStartX, touchLastY - touchStartY, millis() - touchStartAt);
+    onGesture(g, touchStartX, touchStartY, "touch");
+  }
 }
 
 void pollButton() {
@@ -962,6 +1067,21 @@ void setupPower() {
   axp.enableIRQ(AXP202_PEK_SHORTPRESS_IRQ | AXP202_PEK_LONGPRESS_IRQ, AXP202_ON);
   axp.clearIRQ();
   pinMode(kPinAxpIrq, INPUT);  // open drain with an external pull-up
+}
+
+void setupTouch() {
+  // Reset as TTGO.h initTouch() does, but wait for the FT6336 to boot: read
+  // 50 ms after reset it acks yet returns zeros (chip id 0x00 instead of 0x64).
+  pinMode(kPinTouchRst, OUTPUT);
+  digitalWrite(kPinTouchRst, LOW);
+  delay(20);
+  digitalWrite(kPinTouchRst, HIGH);
+  delay(300);
+  Wire1.begin(kPinTouchSda, kPinTouchScl, 100000);  // 5 bytes per poll is ~0.6 ms at 100 kHz
+  const int chip = touchReg(0xA3);
+  touchOk = chip > 0;
+  Serial.printf("EV touch panel %s (chip 0x%02X vendor 0x%02X)\n", touchOk ? "found" : "not found", chip & 0xFF,
+                touchReg(0xA8) & 0xFF);
 }
 
 void setupBle() {
@@ -1001,6 +1121,7 @@ void setup() {
   pinMode(kPinMotor, OUTPUT);
   digitalWrite(kPinMotor, LOW);
   setupPower();
+  setupTouch();
   tft.init();
   tft.setRotation(2);  // as TTGO_TWatch_Library does for the 2020 watches
   screen.setColorDepth(8);
@@ -1014,6 +1135,7 @@ void loop() {
   runRetries();
   handleSerial();
   pollButton();
+  pollTouch();
   runButtonTimer();
   runVibration();
 

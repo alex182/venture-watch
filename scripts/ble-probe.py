@@ -454,6 +454,31 @@ async def main():
                 await link.ack(m["id"])
             shot("switch-on")
 
+            step("touch: swipe up/down moves between items, tap the item toggles it, swipe sideways for the clock")
+            ser.write(b"i\n")
+            check(await ser.expect("touch=1"), "touch panel found at boot")
+            ser.write(b"u\n")  # from item 3: wraps to item 1
+            check(await ser.expect("EV swipe up: item 1 of 3 light.kitchen"), "swipe up goes to the next item, wrapping")
+            ser.write(b"v\n")
+            check(await ser.expect("EV swipe down: item 3 of 3 switch.coffee"), "swipe down goes back, wrapping")
+            ser.write(b"v\n")
+            check(await ser.expect("EV swipe down: item 2 of 3 lock.front_door"), "swipe down again selects the lock")
+            shot("touch-lock-selected")
+            ser.write(b"p\n")
+            check(await ser.expect("EV lock.front_door is locked: press again to unlock"), "tap on a locked lock asks first")
+            await asyncio.sleep(0.4)
+            ser.write(b"p\n")
+            cmd = await link.recv(lambda x: x.get("t") == "cmd", 3)
+            check(cmd is not None and cmd.get("eid") == "lock.front_door", "second tap sends the unlock")
+            if cmd:
+                await answer(cmd)
+                m, _ = await link.send({"t": "state", "eid": "lock.front_door", "on": False, "st": "unlocked"}, mtu - 4)
+                await link.ack(m["id"])
+            shot("touch-unlocked")
+            ser.write(b"w\n")
+            check(await ser.expect("EV double press: clock screen"), "swipe sideways shows the clock")
+            shot("touch-clock")
+
     if ser:
         step("disconnect")
         check(await ser.expect("EV disconnected, advertising again", 10), "watch saw the disconnect and advertises again")

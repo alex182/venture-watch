@@ -180,6 +180,20 @@ void test_kinds_and_state_labels() {
   TEST_ASSERT_FALSE(vw::pressNeedsConfirm(Kind::Switch, true, true));
 }
 
+void test_gestures() {
+  using vw::Gesture;
+  TEST_ASSERT_TRUE(vw::classifyGesture(3, -4, 120) == Gesture::Tap);
+  TEST_ASSERT_TRUE(vw::classifyGesture(0, 0, 900) == Gesture::None);  // a long rest is not a tap
+  TEST_ASSERT_TRUE(vw::classifyGesture(5, -80, 250) == Gesture::SwipeUp);
+  TEST_ASSERT_TRUE(vw::classifyGesture(-10, 90, 250) == Gesture::SwipeDown);
+  TEST_ASSERT_TRUE(vw::classifyGesture(-100, 20, 300) == Gesture::SwipeLeft);
+  TEST_ASSERT_TRUE(vw::classifyGesture(70, 0, 300) == Gesture::SwipeRight);
+  TEST_ASSERT_TRUE(vw::classifyGesture(60, 60, 300) == Gesture::None);   // diagonal
+  TEST_ASSERT_TRUE(vw::classifyGesture(0, 40, 300) == Gesture::None);    // too short for a swipe
+  TEST_ASSERT_TRUE(vw::classifyGesture(0, 120, 1500) == Gesture::None);  // a slow drag
+  TEST_ASSERT_EQUAL_STRING("swipe up", vw::gestureName(Gesture::SwipeUp));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_spec_example_encodes_byte_for_byte);
@@ -194,5 +208,6 @@ int main() {
   RUN_TEST(test_id_memory_keeps_last_16);
   RUN_TEST(test_to_ascii_transliterates);
   RUN_TEST(test_kinds_and_state_labels);
+  RUN_TEST(test_gestures);
   return UNITY_END();
 }

@@ -151,4 +151,28 @@ const char* stateLabel(Kind kind, bool known, bool on, int bri, const char* st, 
   return buf;
 }
 
+Gesture classifyGesture(int dx, int dy, uint32_t durationMs) {
+  const int ax = dx < 0 ? -dx : dx;
+  const int ay = dy < 0 ? -dy : dy;
+  if (ax <= kTapMaxMovePx && ay <= kTapMaxMovePx) {
+    return durationMs <= kTapMaxMs ? Gesture::Tap : Gesture::None;
+  }
+  if (durationMs > kSwipeMaxMs) return Gesture::None;
+  // Mostly along one axis: the main axis at least twice the other.
+  if (ay >= kSwipeMinPx && ay >= 2 * ax) return dy < 0 ? Gesture::SwipeUp : Gesture::SwipeDown;
+  if (ax >= kSwipeMinPx && ax >= 2 * ay) return dx < 0 ? Gesture::SwipeLeft : Gesture::SwipeRight;
+  return Gesture::None;
+}
+
+const char* gestureName(Gesture g) {
+  switch (g) {
+    case Gesture::Tap: return "tap";
+    case Gesture::SwipeUp: return "swipe up";
+    case Gesture::SwipeDown: return "swipe down";
+    case Gesture::SwipeLeft: return "swipe left";
+    case Gesture::SwipeRight: return "swipe right";
+    default: return "none";
+  }
+}
+
 }  // namespace vw

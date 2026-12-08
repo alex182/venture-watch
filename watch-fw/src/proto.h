@@ -97,4 +97,16 @@ const char* stateLabel(Kind kind, bool known, bool on, int bri, const char* st, 
 // A press on a locked lock only arms a confirmation; the second press unlocks.
 inline bool pressNeedsConfirm(Kind kind, bool known, bool on) { return kind == Kind::Lock && known && on; }
 
+// Touchscreen gestures, from where a finger went down to where it lifted.
+// A tap barely moves and is short; a swipe moves at least kSwipeMinPx, mostly
+// along one axis. Anything in between (a slow drag, a diagonal) is ignored so a
+// sleeve brushing the screen does nothing.
+enum class Gesture { None, Tap, SwipeUp, SwipeDown, SwipeLeft, SwipeRight };
+constexpr int kTapMaxMovePx = 24;
+constexpr uint32_t kTapMaxMs = 700;
+constexpr int kSwipeMinPx = 50;
+constexpr uint32_t kSwipeMaxMs = 1000;
+Gesture classifyGesture(int dx, int dy, uint32_t durationMs);
+const char* gestureName(Gesture g);
+
 }  // namespace vw
