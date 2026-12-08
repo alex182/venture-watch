@@ -915,17 +915,17 @@ void handleSerial() {
   }
 }
 
-void switchScreen() {
+void switchScreen(const char* why) {
   currentScreen = currentScreen == Screen::Clock ? Screen::Venture : Screen::Clock;
   if (currentScreen == Screen::Venture) unseenNotification = false;
-  Serial.printf("EV double press: %s screen\n", currentScreen == Screen::Clock ? "clock" : "venture");
+  Serial.printf("EV %s: %s screen\n", why, currentScreen == Screen::Clock ? "clock" : "venture");
   dirty = true;
 }
 
 void onButtonPress(const char* source) {
   if (pressPending && millis() - firstPressAt < kDoublePressMs) {
     pressPending = false;
-    switchScreen();
+    switchScreen("double press");
     return;
   }
   pressPending = true;
@@ -962,7 +962,7 @@ void selectItem(int delta, const char* how) {
 void onLongPress(const char* source) {
   pressPending = false;
   if (currentScreen == Screen::Clock) {
-    switchScreen();
+    switchScreen("long press");
     return;
   }
   char how[32];
@@ -979,11 +979,11 @@ void onGesture(vw::Gesture g, int x, int y, const char* source) {
   pressPending = false;
   const bool sideways = g == vw::Gesture::SwipeLeft || g == vw::Gesture::SwipeRight;
   if (currentScreen == Screen::Clock) {
-    if (g == vw::Gesture::Tap || sideways) switchScreen();
+    if (g == vw::Gesture::Tap || sideways) switchScreen(vw::gestureName(g));
     return;
   }
   if (sideways) {
-    switchScreen();
+    switchScreen(vw::gestureName(g));
   } else if (g == vw::Gesture::SwipeUp) {
     selectItem(1, "swipe up");
   } else if (g == vw::Gesture::SwipeDown) {
@@ -1034,8 +1034,10 @@ void pollTouch() {
     touchLastY = y;
   } else if (touchDown) {
     touchDown = false;
-    const vw::Gesture g =
-        vw::classifyGesture(touchLastX - touchStartX, touchLastY - touchStartY, millis() - touchStartAt);
+    const int dx = touchLastX - touchStartX, dy = touchLastY - touchStartY;
+    const uint32_t ms = millis() - touchStartAt;
+    Serial.printf("EV touch up: moved %d,%d in %u ms\n", dx, dy, static_cast<unsigned>(ms));
+    const vw::Gesture g = vw::classifyGesture(dx, dy, ms);
     onGesture(g, touchStartX, touchStartY, "touch");
   }
 }

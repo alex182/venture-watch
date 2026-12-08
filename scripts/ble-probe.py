@@ -476,7 +476,7 @@ async def main():
                 await link.ack(m["id"])
             shot("touch-unlocked")
             ser.write(b"w\n")
-            check(await ser.expect("EV double press: clock screen"), "swipe sideways shows the clock")
+            check(await ser.expect("EV swipe left: clock screen"), "swipe sideways shows the clock")
             shot("touch-clock")
 
     if ser:
