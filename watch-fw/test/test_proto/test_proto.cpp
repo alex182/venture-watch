@@ -189,7 +189,8 @@ void test_gestures() {
   TEST_ASSERT_TRUE(vw::classifyGesture(-100, 20, 300) == Gesture::SwipeLeft);
   TEST_ASSERT_TRUE(vw::classifyGesture(70, 0, 300) == Gesture::SwipeRight);
   TEST_ASSERT_TRUE(vw::classifyGesture(60, 60, 300) == Gesture::None);   // diagonal
-  TEST_ASSERT_TRUE(vw::classifyGesture(0, 40, 300) == Gesture::None);    // too short for a swipe
+  TEST_ASSERT_TRUE(vw::classifyGesture(0, 35, 300) == Gesture::None);    // between a tap and a swipe
+  TEST_ASSERT_TRUE(vw::classifyGesture(-17, 49, 64) == Gesture::SwipeDown);  // a short flick, measured on the watch
   TEST_ASSERT_TRUE(vw::classifyGesture(0, 120, 1500) == Gesture::None);  // a slow drag
   TEST_ASSERT_EQUAL_STRING("swipe up", vw::gestureName(Gesture::SwipeUp));
 }

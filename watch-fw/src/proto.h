@@ -104,7 +104,7 @@ inline bool pressNeedsConfirm(Kind kind, bool known, bool on) { return kind == K
 enum class Gesture { None, Tap, SwipeUp, SwipeDown, SwipeLeft, SwipeRight };
 constexpr int kTapMaxMovePx = 24;
 constexpr uint32_t kTapMaxMs = 700;
-constexpr int kSwipeMinPx = 50;
+constexpr int kSwipeMinPx = 40;  // real swipes down from mid-screen measured 48-53 px
 constexpr uint32_t kSwipeMaxMs = 1000;
 Gesture classifyGesture(int dx, int dy, uint32_t durationMs);
 const char* gestureName(Gesture g);
