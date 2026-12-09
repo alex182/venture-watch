@@ -4161,6 +4161,7 @@ void setup() {
   delay(50);
   Serial.println();
   Serial.printf("EV Venture Watch stub %s booting\n", kFwVersion);
+  Serial.printf("EV cpu %u MHz\n", static_cast<unsigned>(getCpuFrequencyMhz()));
   events = xQueueCreate(48, sizeof(Event));
   pinMode(kPinMotor, OUTPUT);
   digitalWrite(kPinMotor, LOW);

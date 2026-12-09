@@ -46,6 +46,8 @@ A small test firmware for the **LilyGO T-Watch 2020 V3**. It speaks the BLE prot
 - **Serial `c` / `C`:** battery drain per state, from the AXP202's charge counter (sampled at 100 Hz, ~0.09 mAh per count). `c` prints, for each state the watch spent time in (screen on or off, phone connected or away), the mAh used, the hours and the average current, for example `EV drain screen off, phone connected: 4.21 mAh in 0.50 h = 8.4 mA`. It also prints the CPU clock and, while connected, the link interval, latency and timeout. `C` resets the counters. Time with USB plugged in isn't counted, because the watch then runs from USB. See [docs/power.md](../docs/power.md).
 - **Disconnect reasons:** every disconnect is logged with its reason, for example `EV disconnect reason 0x213 (the phone disconnected)`. After connecting, the watch asks for a 4 s supervision timeout. See docs/ble.md, "When the host's Bluetooth is flaky".
 
+- **CPU at 80 MHz** (`board_build.f_cpu` in `platformio.ini`; logged at boot as `EV cpu 80 MHz`). That is the lowest clock with the radio on, and this build never light-sleeps, so the clock sets the idle current. See docs/decisions.md D5 and D6.
+
 **Why Arduino and not ESP-IDF:** NimBLE-Arduino, TFT_eSPI and the AXP202 library cover everything in a few hundred lines. The pinned versions are on Arduino core 2.x (PlatformIO `espressif32@6.9.0`), where all three are stable.
 
 ## Pins (verified)

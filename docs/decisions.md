@@ -29,3 +29,21 @@ Short records of choices that someone might otherwise question later.
 **Rule:** Scripts must never pass the token as an adb argument, so no `am broadcast --es token …` either. T16's debug configuration should `adb push` the token to a file and have the debug-only receiver read it and then delete it.
 
 **Done in T7:** `scripts/app-configure.sh [url] [token-file]` pushes the token file into the app's external files dir and sends `DEBUG_CONFIGURE` with only the URL. `DebugConfigureReceiver` (in `app/src/debug`, so it doesn't exist in release builds) saves the settings and deletes the file. The receiver requires `android.permission.DUMP`, which the adb shell holds and ordinary apps can't get. After using it, the token's prefix doesn't appear in logcat. Run `adb logcat -c` if you ever typed the token by hand.
+
+## D5. Watch CPU at 80 MHz
+
+**Decision:** The watch firmware runs the ESP32 at 80 MHz (`board_build.f_cpu = 80000000L` in `watch-fw/platformio.ini`), not the board's default 240 MHz. If picture decoding or redraws turn out too slow, 160 MHz is the fallback.
+
+**Why:** This build never light-sleeps (see D6), so the CPU clock sets the floor current even when the watch is idle. Espressif's datasheet figures for modem-sleep with the radio off are 30–68 mA at 240 MHz, 27–44 mA at 160 MHz and 20–31 mA at 80 MHz. Espressif's FAQ says the CPU should run at least 80 MHz while the radio is on, so 80 MHz is the floor. The SPI screen (40 MHz), I2C, UART and LEDC run from the 80 MHz APB clock, which doesn't change. Measurements are in [power.md](power.md).
+
+## D6. No light sleep on Arduino-ESP32 2.0.17
+
+**Decision:** The watch doesn't use automatic light sleep (`esp_pm_configure`). Battery is saved with a lower CPU clock (D5), slower BLE link settings and advertising, and sleeping peripherals instead.
+
+**Why:**
+- The prebuilt Arduino 2.0.17 core has `CONFIG_PM_ENABLE` off and a 1,000 Hz FreeRTOS tick without tickless idle, so a longer `delay()` in `loop()` saves nothing either.
+- ESP-IDF 4.4.7's BLE controller allows light sleep only with an external 32 kHz crystal; otherwise it holds a no-light-sleep lock. The ESP32's crystal pins are GPIO 32 and 33, and this board uses GPIO 32 as the touch SCL.
+- ESP-IDF 5.x can light-sleep with the main crystal kept on, but Espressif says that draws more current.
+- Any of this means leaving the prebuilt Arduino core, which is a separate project.
+
+BLE modem sleep is already on (`CONFIG_BTDM_CTRL_MODEM_SLEEP=y`), so the radio sleeps between connection events.
