@@ -8,6 +8,7 @@
 //   t  send "cmd toggle" for the first light (same as a side-button press)
 //   s  dump the screen as base64 RGB332 (scripts/watch-screenshot.py)
 //   i  print status        h  help
+//   c  battery drain per state (AXP202 charge counter)   C  reset it
 //   u/v  swipe up/down      p  tap the selected item   w  swipe sideways
 #include <Arduino.h>
 #include <AccelerometerDrv.hpp>
@@ -509,6 +510,71 @@ size_t vibStep = 0;
 uint32_t vibStepAt = 0;
 
 String serialLine;
+
+// ---- Drain measurement: AXP202 charge counter, per state -------------------
+// The counter adds up all battery discharge, short radio bursts included, so it
+// gives the true average (docs/power.md). Buckets: [screen on][phone connected].
+// Intervals with USB plugged in are dropped: the AXP202 then runs the watch from USB.
+struct DrainBucket {
+  double mAh = 0;
+  uint32_t ms = 0;
+};
+DrainBucket drain[2][2];
+uint32_t drainMarkMs = 0;     // 0: no mark yet
+uint32_t drainMarkCount = 0;  // discharge count at the mark
+bool drainUsbSeen = false;    // USB was plugged in during this interval
+
+bool screenIsOn() { return !screenLocked || peekUntil != 0; }
+
+// Call BEFORE any change to screenLocked, peekUntil or connected, so the
+// interval that just ended goes to the state it was spent in.
+void drainCheckpoint() {
+  if (!axpOk) return;
+  uint32_t now = millis();
+  if (now == 0) now = 1;
+  const uint32_t count = axp.getBattDischargeCoulomb();
+  const uint8_t rate = axp.getAdcSamplingRate();  // Hz: 25, 50, 100 or 200
+  if (drainMarkMs != 0 && !drainUsbSeen && rate > 0) {
+    DrainBucket& b = drain[screenIsOn() ? 1 : 0][connected ? 1 : 0];
+    b.mAh += 65536.0 * 0.5 * static_cast<double>(count - drainMarkCount) / 3600.0 / rate;
+    b.ms += now - drainMarkMs;
+  }
+  drainMarkMs = now;
+  drainMarkCount = count;
+  drainUsbSeen = axp.isVBUSPlug();
+}
+
+void drainReset() {
+  for (auto& row : drain)
+    for (DrainBucket& b : row) b = DrainBucket();
+  drainMarkMs = 0;
+  drainCheckpoint();  // a fresh mark from now
+  Serial.println("EV drain: counters reset");
+}
+
+void drainReport() {
+  drainCheckpoint();
+  Serial.printf("EV drain: cpu %u MHz, adc %u Hz, usb %s\n", static_cast<unsigned>(getCpuFrequencyMhz()),
+                axpOk ? static_cast<unsigned>(axp.getAdcSamplingRate()) : 0u,
+                axpOk && axp.isVBUSPlug() ? "plugged in" : "out");
+  bool any = false;
+  for (int on = 0; on < 2; on++) {
+    for (int conn = 0; conn < 2; conn++) {
+      const DrainBucket& b = drain[on][conn];
+      if (b.ms == 0) continue;
+      any = true;
+      const double h = b.ms / 3600000.0;
+      Serial.printf("EV drain screen %s, phone %s: %.2f mAh in %.2f h = %.1f mA\n", on ? "on" : "off",
+                    conn ? "connected" : "away", b.mAh, h, b.mAh / h);
+    }
+  }
+  if (!any) Serial.println("EV drain: nothing measured yet (on battery since the last C?)");
+  ble_gap_conn_desc d;
+  if (connected && ble_gap_conn_find(connHandle, &d) == 0) {
+    Serial.printf("EV drain: link interval %.2f ms, latency %u, timeout %u ms\n", d.conn_itvl * 1.25f,
+                  d.conn_latency, d.supervision_timeout * 10u);
+  }
+}
 
 // ---- Helpers ----------------------------------------------------------------
 
@@ -1296,6 +1362,7 @@ void handleMessage(const char* msg, size_t len) {
 }
 
 void onConnect(uint16_t conn) {
+  drainCheckpoint();
   connected = true;
   connHandle = conn;
   mtu = vw::kMinMtu;
@@ -1313,6 +1380,7 @@ void onConnect(uint16_t conn) {
 }
 
 void onDisconnect() {
+  drainCheckpoint();
   connected = false;
   phoneHello = false;
   decoder.reset();
@@ -3298,7 +3366,9 @@ void handleSerial() {
       continue;
     }
     serialLine.trim();
-    if (serialLine != "i" && serialLine != "s" && serialLine != "r") markActivity();  // not for read-only commands
+    if (serialLine != "i" && serialLine != "s" && serialLine != "r" && serialLine != "c" && serialLine != "C") {
+      markActivity();  // not for read-only commands, nor the drain counters
+    }  // not for read-only commands
     if (serialLine == "t") {
       requestToggle("serial");
     } else if (serialLine == "s") {
@@ -3306,6 +3376,10 @@ void handleSerial() {
       dumpScreen();
     } else if (serialLine == "i") {
       printStatus();
+    } else if (serialLine == "c") {
+      drainReport();
+    } else if (serialLine == "C") {
+      drainReset();
     } else if (serialLine == "b") {
       onButtonPress("serial");  // like one side-button press
     } else if (serialLine == "n") {
@@ -3339,7 +3413,7 @@ void handleSerial() {
       onButtonPress("serial");  // like a double press
       onButtonPress("serial");
     } else if (serialLine == "h") {
-      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (lock/unlock), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, T x y = tap at, H x y = long touch at, w = swipe sideways, d = double press, m = menu (drawer), s = screenshot, i = status");
+      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (lock/unlock), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, T x y = tap at, H x y = long touch at, w = swipe sideways, d = double press, m = menu (drawer), s = screenshot, i = status, c = battery drain per state, C = reset drain counters");
     }
     serialLine = "";
   }
@@ -3521,6 +3595,7 @@ void openHours(size_t day) {
 // Locked, a double press lights the clock for wakeSeconds; nothing else reacts.
 void peek(const char* source) {
   if (peekUntil == 0) {
+    drainCheckpoint();
     screenBeforePeek = currentScreen;
     currentScreen = Screen::Clock;
     peekUntil = millis() + wakeSeconds * 1000UL;
@@ -3542,6 +3617,7 @@ void runAutoLock() {
 
 void runPeekTimer() {
   if (peekUntil != 0 && static_cast<int32_t>(millis() - peekUntil) >= 0) {
+    drainCheckpoint();
     endPeek();
     displayOff();
     Serial.println("EV peek over: screen off");
@@ -3620,6 +3696,7 @@ void endPeek() {
 
 void setLocked(bool lock, const char* source) {
   if (lock == screenLocked) return;
+  drainCheckpoint();
   const bool wasOn = !screenLocked || peekUntil != 0;
   endPeek();
   screenLocked = lock;
@@ -4025,6 +4102,11 @@ void setupPower() {
   axp.setLDO2Voltage(3300);
   axp.setPowerOutPut(AXP202_LDO2, AXP202_ON);
   axp.adc1Enable(AXP202_BATT_VOL_ADC1 | AXP202_BATT_CUR_ADC1, AXP202_ON);
+  // Charge counter for the drain measurement (serial c / C, docs/power.md). At
+  // 100 Hz one count is ~0.09 mAh; keep the same rate for every measurement.
+  axp.setAdcSamplingRate(AXP_ADC_SAMPLING_RATE_100HZ);
+  axp.EnableCoulombcounter();
+  drainCheckpoint();  // first mark
   axp.enableIRQ(AXP202_ALL_IRQ, AXP202_OFF);
   axp.enableIRQ(AXP202_PEK_SHORTPRESS_IRQ | AXP202_PEK_LONGPRESS_IRQ, AXP202_ON);
   axp.clearIRQ();
@@ -4119,6 +4201,16 @@ void loop() {
   runSteps();
   runBrightness();
   runVibration();
+
+  static uint32_t lastUsbCheck = 0, lastDrain = 0;
+  if (millis() - lastUsbCheck > 5000) {
+    lastUsbCheck = millis();
+    if (axpOk && axp.isVBUSPlug()) drainUsbSeen = true;  // this interval is dropped
+  }
+  if (millis() - lastDrain > 60000) {
+    lastDrain = millis();
+    drainCheckpoint();
+  }
 
   static uint32_t lastInfo = 0;
   if (millis() - lastInfo > 30000) {
