@@ -22,7 +22,9 @@ class BootReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {
-                val wanted = container.bridgeSettings.startOnBoot.first()
+                // Turning "Keep the watch connected" off also stops it starting after boot.
+                val wanted = container.bridgeSettings.startOnBoot.first() &&
+                    container.bridgeSettings.keepConnected.first()
                 if (wanted && BridgePermissions.canStart(context)) {
                     Log.i(TAG, "starting the bridge after boot")
                     BridgeService.start(context)

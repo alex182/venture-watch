@@ -47,6 +47,8 @@ class BridgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            // The user stopped it: don't start it again the next time the app opens.
+            CoroutineScope(Dispatchers.IO).launch { container.bridgeSettings.setKeepConnected(false) }
             stopBridge()
             return START_NOT_STICKY
         }

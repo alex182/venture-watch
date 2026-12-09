@@ -87,6 +87,7 @@ fun HomeRoute(container: AppContainer, onOpenSettings: () -> Unit) {
         system = system,
         actions = HomeActions(
             setBridge = { on ->
+                scope.launch { container.bridgeSettings.setKeepConnected(on) }
                 if (!on) {
                     BridgeService.stop(context)
                 } else {
