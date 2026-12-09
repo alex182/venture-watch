@@ -1,6 +1,7 @@
 package com.venturewatch.transport.fake
 
 import com.venturewatch.protocol.Ack
+import com.venturewatch.protocol.Brightness
 import com.venturewatch.protocol.CameraImage
 import com.venturewatch.protocol.CameraInfo
 import com.venturewatch.protocol.Cameras
@@ -16,6 +17,9 @@ import com.venturewatch.protocol.MediaCommand
 import com.venturewatch.protocol.MediaOp
 import com.venturewatch.protocol.Notify
 import com.venturewatch.protocol.NotifyClear
+import com.venturewatch.protocol.PlayerCommand
+import com.venturewatch.protocol.PlayerInfo
+import com.venturewatch.protocol.Players
 import com.venturewatch.protocol.ProtocolVersion
 import com.venturewatch.protocol.Queue
 import com.venturewatch.protocol.SnapRequest
@@ -66,6 +70,12 @@ data class VirtualWatchState(
     val stepGoal: Int? = null,
     /** The last `queue` from the phone. */
     val queue: Queue? = null,
+    /** The phone's last `brightness`. */
+    val brightness: Brightness? = null,
+    /** From the phone's `players` (the TV app). */
+    val players: List<PlayerInfo> = emptyList(),
+    /** How the phone answered the last TV button: "ok", or the error. */
+    val lastPlayerResult: String? = null,
     /** From the phone's `cameras`. */
     val cameras: List<CameraInfo> = emptyList(),
     /** Pictures received, by "eid WxH": the JPEG bytes and when they were taken. */
@@ -145,6 +155,8 @@ class SimulatedWatch(
                                 Cameras.CAP,
                                 FindPhone.CAP,
                                 Media.CAP,
+                                Players.CAP,
+                                Brightness.CAP,
                                 WatchSettings.CAP
                             )
                         )
@@ -184,6 +196,16 @@ class SimulatedWatch(
 
             is Media -> {
                 _state.update { it.copy(media = msg) }
+                ch.respond(msg, ok = true)
+            }
+
+            is Brightness -> {
+                _state.update { it.copy(brightness = msg) }
+                ch.respond(msg, ok = true)
+            }
+
+            is Players -> {
+                _state.update { it.copy(players = msg.items) }
                 ch.respond(msg, ok = true)
             }
 
@@ -310,6 +332,26 @@ class SimulatedWatch(
     fun mediaCommand(op: MediaOp, qid: Long? = null) {
         val ch = channel ?: return
         scope.launch { ch.send(MediaCommand(0, op, qid)) }
+    }
+
+    /** The brightness set on the watch: [pct] by hand, or back to automatic. */
+    fun setBrightness(pct: Int, auto: Boolean) {
+        val ch = channel ?: return
+        scope.launch { ch.send(Brightness(0, pct, auto)) }
+    }
+
+    /** A button of the TV app, for the player [eid]. */
+    fun playerCommand(eid: String, op: MediaOp) {
+        val ch = channel ?: return
+        _state.update { it.copy(lastPlayerResult = null) }
+        scope.launch {
+            val result = when (val r = ch.send(PlayerCommand(0, eid, op))) {
+                SendResult.Ok -> "ok"
+                is SendResult.Rejected -> r.err ?: "rejected"
+                else -> r.toString()
+            }
+            _state.update { it.copy(lastPlayerResult = result) }
+        }
     }
 
     /** Asks the phone for a picture, as the watch's Cameras app does. */

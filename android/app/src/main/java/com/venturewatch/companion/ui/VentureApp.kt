@@ -71,6 +71,8 @@ import androidx.navigation.compose.rememberNavController
 import com.venturewatch.companion.BuildConfig
 import com.venturewatch.companion.R
 import com.venturewatch.companion.VentureApplication
+import com.venturewatch.companion.brightness.BrightnessSetting
+import com.venturewatch.companion.brightness.WatchBrightnessMath
 import com.venturewatch.companion.data.WatchScreenSettings
 import com.venturewatch.companion.notify.NotifyStore
 import com.venturewatch.companion.steps.StepsReport
@@ -80,12 +82,15 @@ import com.venturewatch.companion.ui.home.HomeRoute
 import com.venturewatch.companion.ui.lights.LightsScreen
 import com.venturewatch.companion.ui.lights.LightsViewModel
 import com.venturewatch.companion.ui.log.LogRoute
+import com.venturewatch.companion.ui.settings.BrightnessSettingsSection
 import com.venturewatch.companion.ui.settings.LockSettingsSection
 import com.venturewatch.companion.ui.settings.MusicSettingsSection
 import com.venturewatch.companion.ui.settings.NotificationSettingsSection
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
 import com.venturewatch.companion.ui.settings.StepsSettingsSection
+import com.venturewatch.companion.ui.settings.TvChoice
+import com.venturewatch.companion.ui.settings.TvSettingsSection
 import com.venturewatch.companion.ui.settings.WatchScreenSection
 import com.venturewatch.companion.ui.settings.WeatherChoice
 import com.venturewatch.companion.ui.settings.WeatherSettingsSection
@@ -257,6 +262,31 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                         onRemindersOnChange = { scope.launch { container.stepsSettings.setRemindersOn(it) } },
                         reminderHours = reminderHours,
                         onToggleHour = { scope.launch { container.stepsSettings.toggleReminderHour(it) } }
+                    )
+                    val brightness by container.brightnessSettings.setting.collectAsStateWithLifecycle(
+                        BrightnessSetting(true, WatchBrightnessMath.DEFAULT_PCT)
+                    )
+                    val lux by container.ambientLight.last.collectAsStateWithLifecycle()
+                    BrightnessSettingsSection(
+                        setting = brightness,
+                        hasSensor = container.ambientLight.hasSensor,
+                        lux = lux,
+                        onAutoChange = { scope.launch { container.brightnessSettings.setAuto(it) } },
+                        onManual = { scope.launch { container.brightnessSettings.setManual(it) } }
+                    )
+                    val tvAll by container.tvPlayers.all.collectAsStateWithLifecycle()
+                    val tvShown by container.tvPlayers.shown.collectAsStateWithLifecycle(emptyList())
+                    val tvRows by container.tvPlayers.groups.collectAsStateWithLifecycle(emptyList())
+                    val tvChosen by container.tvSettings.chosen.collectAsStateWithLifecycle(null)
+                    val tvHa by container.haClient.state.collectAsStateWithLifecycle()
+                    TvSettingsSection(
+                        choices = tvAll.values.map { TvChoice(it.entityId, it.displayName, it.state) },
+                        shown = tvShown,
+                        rows = tvRows.map { it.members },
+                        automatic = tvChosen == null,
+                        haConnected = tvHa == HaConnectionState.Connected,
+                        onToggle = { id -> scope.launch { container.tvSettings.toggle(id, tvShown) } },
+                        onAutomatic = { scope.launch { container.tvSettings.reset() } }
                     )
                     val musicAccess by container.mediaBridge.access.collectAsStateWithLifecycle()
                     MusicSettingsSection(access = musicAccess, onResume = container.mediaBridge::refreshAccess)

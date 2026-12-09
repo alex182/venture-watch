@@ -22,7 +22,8 @@ class CameraSnapshotsTest {
         ha: Boolean = true,
         fetch: suspend (String) -> ByteArray? = { ByteArray(100) },
         fit: (ByteArray, Int, Int, Int) -> ByteArray? = { _, _, _, _ -> ByteArray(5_000) { it.toByte() } },
-        artwork: (suspend () -> ByteArray?)? = null
+        artwork: (suspend () -> ByteArray?)? = null,
+        playerArt: suspend (String) -> ByteArray? = { null }
     ) = CameraSnapshots(
         this,
         cameras = { listOf(front) },
@@ -35,7 +36,9 @@ class CameraSnapshotsTest {
             SendResult.Ok
         },
         clockMs = { 1_765_200_000_000 },
-        artwork = artwork
+        artwork = artwork,
+        isPlayer = { it == "media_player.shield" },
+        playerArt = playerArt
     )
 
     @Test
@@ -90,5 +93,29 @@ class CameraSnapshotsTest {
         )
         assertEquals(listOf(3, 3, 3, 0), sent.map { it.parts })
         assertEquals(Ack.ERR_FAILED, sent.last().err)
+    }
+
+    @Test
+    fun aTvPictureComesFromItsPlayer() = runTest {
+        val asked = mutableListOf<String>()
+        snapshots(playerArt = {
+            asked += it
+            ByteArray(10)
+        }).handle(SnapRequest(1, "media_player.shield", 96, 96))
+        // Home Assistant offline: refused, like a camera.
+        snapshots(ha = false).handle(SnapRequest(2, "media_player.shield", 96, 96))
+        // A player the watch doesn't show is unknown.
+        snapshots().handle(SnapRequest(3, "media_player.other", 96, 96))
+        advanceUntilIdle()
+        assertEquals(listOf("media_player.shield"), asked)
+        assertEquals(
+            listOf(
+                Triple("media_player.shield", true, null),
+                Triple("media_player.shield", false, Ack.ERR_HA_OFFLINE),
+                Triple("media_player.other", false, Ack.ERR_UNKNOWN_ENTITY)
+            ),
+            acks
+        )
+        assertEquals(listOf(3, 3, 3), sent.map { it.parts }) // one picture in 3 parts
     }
 }

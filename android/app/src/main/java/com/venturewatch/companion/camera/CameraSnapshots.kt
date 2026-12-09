@@ -29,6 +29,10 @@ class CameraSnapshots(
     private val clockMs: () -> Long = System::currentTimeMillis,
     /** The album art of what is playing ([Media.ART_EID]), from the phone itself; null: refused. */
     private val artwork: (suspend () -> ByteArray?)? = null,
+    /** Whether [eid] is a TV the watch shows: its picture comes from [playerArt]. */
+    private val isPlayer: (eid: String) -> Boolean = { false },
+    /** The picture of what a TV plays, from Home Assistant, or null. */
+    private val playerArt: suspend (eid: String) -> ByteArray? = { null },
     private val log: (String) -> Unit = {}
 ) {
     private val oneAtATime = Mutex()
@@ -41,14 +45,15 @@ class CameraSnapshots(
             }
             return
         }
+        val player = isPlayer(req.eid)
         val cam = cameras().firstOrNull { it.eid == req.eid }
         when {
-            cam == null -> return respond(req, false, Ack.ERR_UNKNOWN_ENTITY)
+            cam == null && !player -> return respond(req, false, Ack.ERR_UNKNOWN_ENTITY)
             !haConnected() -> return respond(req, false, Ack.ERR_HA_OFFLINE)
         }
         respond(req, true, null)
         scope.launch {
-            oneAtATime.withLock { sendPicture(req) { fetch(req.eid) } }
+            oneAtATime.withLock { sendPicture(req) { if (player) playerArt(req.eid) else fetch(req.eid) } }
         }
     }
 
@@ -59,7 +64,16 @@ class CameraSnapshots(
         val parts = jpeg?.let { CameraImage.split(req.eid, req.w, req.h, started / 1000, it) }
         if (parts == null) {
             log(
-                "camera ${req.eid}: no picture (${if (picture == null) if (req.eid == Media.ART_EID) "no album art" else "Home Assistant gave none" else "could not convert it"})"
+                "camera ${req.eid}: no picture (${if (picture == null) if (req.eid == Media.ART_EID || isPlayer(
+                        req.eid
+                    )
+                ) {
+                    "no album art"
+                } else {
+                    "Home Assistant gave none"
+                } else {
+                    "could not convert it"
+                }})"
             )
             send(CameraImage.failed(req.eid, req.w, req.h, Ack.ERR_FAILED))
             return

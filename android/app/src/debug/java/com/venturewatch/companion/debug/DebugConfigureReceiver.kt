@@ -64,11 +64,14 @@ class DebugConfigureReceiver : BroadcastReceiver() {
     /**
      * Steps for scripts/e2e.sh (T16). `--es op` is one of:
      * - `setup`: `--es transport virtual|bluetooth`, `--es favorites light.a,light.b` (replaces the list),
-     *   `--es weather weather.x` (or `none`)
+     *   `--es weather weather.x` (or `none`), `--es tv media_player.a,media_player.b` (or `auto`)
      * - `start_bridge`: starts BridgeService (the app must be on screen, as when the user does it)
      * - `connect_watch`: connects the selected watch
      * - `watch_toggle`: `--es eid light.x`, pressed on the virtual watch
      * - `watch_snap`: `--es eid camera.x --es size 112x63`, a picture asked for by the virtual watch
+     * - `watch_tv`: `--es eid media_player.x --es cmd toggle|next|prev|vol_up|vol_down|mute|power`, a TV button
+     * - `ambient_lux`: `--es lux 0|1000|sensor`, a pretend light reading (or the real sensor again)
+     * - `brightness`: `--es set auto|40`, as in Settings; `watch_brightness`: the same from the virtual watch
      * - `watch_find`: `--es on true|false`, the virtual watch's Find phone button
      * - `phone_find_stop`: Stop on the phone (as in the app or the notification)
      * - `dump`: logs what the virtual watch has received
@@ -94,6 +97,17 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                                 container.favoritesRepository.remove(it)
                             }
                             wanted.forEach { container.favoritesRepository.add(it) }
+                        }
+                        intent.getStringExtra("tv")?.let { list ->
+                            if (list == "auto") {
+                                container.tvSettings.reset()
+                            } else {
+                                container.tvSettings.setChosen(
+                                    list.split(',').map {
+                                        it.trim()
+                                    }.filter { it.isNotEmpty() }
+                                )
+                            }
                         }
                         intent.getStringExtra("weather")?.let { w ->
                             container.weatherSettings.setEntityId(w.takeIf { it != "none" })
@@ -142,6 +156,54 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                         "media $op"
                     }
 
+                    "ambient_lux" -> {
+                        val lux = intent.getStringExtra("lux")
+                        container.ambientLight.testLux.value = lux?.takeIf { it != "sensor" }?.toFloat()
+                        "pretend light ${lux ?: "sensor"}"
+                    }
+
+                    "brightness" -> {
+                        when (val v = intent.getStringExtra("set") ?: error("set missing")) {
+                            "auto" -> container.brightnessSettings.setAuto(true)
+                            else -> container.brightnessSettings.setManual(v.toInt())
+                        }
+                        "brightness set"
+                    }
+
+                    "watch_brightness" -> {
+                        val v = intent.getStringExtra("set") ?: error("set missing")
+                        val now = container.virtualWatch.watch.state.value.brightness?.pct ?: 50
+                        if (v == "auto") {
+                            container.virtualWatch.watch.setBrightness(now, auto = true)
+                        } else {
+                            container.virtualWatch.watch.setBrightness(v.toInt(), auto = false)
+                        }
+                        "watch brightness $v"
+                    }
+
+                    "watch_tv" -> {
+                        val eid = intent.getStringExtra("eid") ?: error("eid missing")
+                        val name = intent.getStringExtra("cmd") ?: error("cmd missing")
+                        val op = MessageCodec.json.decodeFromString(MediaOp.serializer(), "\"$name\"")
+                        container.virtualWatch.watch.playerCommand(eid, op)
+                        "TV $eid $op"
+                    }
+
+                    "tv_all" -> {
+                        val q = (intent.getStringExtra("q") ?: "").lowercase()
+                        container.tvPlayers.all.value.values
+                            .filter { q in (it.entityId + " " + it.displayName).lowercase() }
+                            .joinToString(" ; ") { e ->
+                                val a = e.attributes
+                                listOf(
+                                    e.entityId, e.displayName, e.state, "app:${a["app_name"]}",
+                                    "title:${a["media_title"]}",
+                                    "src:${a["source"]}", "features:${a["supported_features"]}",
+                                    "pic:${a["entity_picture"]?.toString()?.take(40)}", "dc:${a["device_class"]}"
+                                ).joinToString("|")
+                            }
+                    }
+
                     "watch_steps" -> {
                         val date = intent.getStringExtra("date") ?: java.time.LocalDate.now().toString()
                         val hours = (intent.getStringExtra("hours") ?: error("hours missing")).split(',').map {
@@ -178,6 +240,13 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                         val playerOps = DebugMediaSession.ops.joinToString(",")
                         val phoneSteps = container.stepsStore.days.value.entries.sortedBy { it.key }
                             .joinToString(",") { "${it.key}:${it.value.sum()}" }
+                        val brightness = w.brightness?.let { "${it.pct}:${if (it.auto) "auto" else "manual"}" }
+                        val tvs = w.players.joinToString(",") { p ->
+                            listOf(
+                                p.eid, p.name, p.st, "app:${p.app}", "title:${p.title}", "sub:${p.sub}", "pos:${p.pos}",
+                                "dur:${p.dur}", "vol:${p.vol}", "muted:${p.muted}", "art:${p.art}"
+                            ).joinToString("|")
+                        }
                         val queueItems = w.queue?.items?.joinToString(",") { "${it.qid}:${it.title}" }
                         val queue = w.queue?.let { "$queueItems|cur:${it.cur}" }
                         "ha=${container.haClient.state.value} link=$link " +
@@ -198,7 +267,7 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                             "picture_error=${w.pictureError} " +
                             "phone_ringing=${container.phoneFinder.ringing.value} " +
                             "watch_says_ringing=${w.phoneRinging} media=$media player=${DebugMediaSession.summary} " +
-                            "player_ops=$playerOps queue=$queue step_goal=${w.stepGoal} phone_steps=$phoneSteps media_access=${container.mediaBridge.access.value}"
+                            "player_ops=$playerOps queue=$queue step_goal=${w.stepGoal} phone_steps=$phoneSteps tvs=[$tvs] tv_result=${w.lastPlayerResult} brightness=$brightness media_access=${container.mediaBridge.access.value}"
                     }
 
                     else -> "unknown op"

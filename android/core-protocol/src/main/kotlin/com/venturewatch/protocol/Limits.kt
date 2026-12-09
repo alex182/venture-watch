@@ -84,6 +84,21 @@ object Limits {
             }
         )
 
+        is Players -> msg.copy(
+            items = msg.items.take(Players.MAX_ITEMS).map {
+                it.copy(
+                    name = truncate(it.name, CAMERA_NAME_MAX),
+                    app = it.app?.let { a -> truncate(a, CAMERA_NAME_MAX) },
+                    title = it.title?.let { t -> truncate(t, MEDIA_TITLE_MAX) },
+                    sub = it.sub?.let { t -> truncate(t, MEDIA_TEXT_MAX) },
+                    st = it.st.take(12),
+                    vol = it.vol?.coerceIn(0, 100),
+                    pos = it.pos?.coerceAtLeast(0),
+                    art = it.art?.take(16)
+                )
+            }
+        )
+
         is StateUpdate -> msg.copy(bri = msg.bri?.coerceIn(0, 100))
 
         is Command -> msg.copy(bri = msg.bri?.coerceIn(0, 100))

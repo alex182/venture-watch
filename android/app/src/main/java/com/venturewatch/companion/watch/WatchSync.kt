@@ -4,6 +4,8 @@ import android.util.Log
 import com.venturewatch.companion.bridge.BridgeStatus
 import com.venturewatch.companion.bridge.LastCommand
 import com.venturewatch.companion.bridge.LastNotification
+import com.venturewatch.companion.brightness.BrightnessSetting
+import com.venturewatch.companion.brightness.WatchBrightnessMath
 import com.venturewatch.companion.camera.CameraSnapshots
 import com.venturewatch.companion.data.FavoritesRepository
 import com.venturewatch.companion.diag.LogCategory
@@ -12,8 +14,10 @@ import com.venturewatch.companion.findphone.PhoneFinder
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.companion.media.PhoneMedia
 import com.venturewatch.companion.steps.StepsStore
+import com.venturewatch.companion.tv.TvMapping
 import com.venturewatch.ha.EntityState
 import com.venturewatch.protocol.Ack
+import com.venturewatch.protocol.Brightness
 import com.venturewatch.protocol.CameraInfo
 import com.venturewatch.protocol.Cameras
 import com.venturewatch.protocol.Command
@@ -25,6 +29,9 @@ import com.venturewatch.protocol.Media
 import com.venturewatch.protocol.MediaCommand
 import com.venturewatch.protocol.MediaOp
 import com.venturewatch.protocol.Notify
+import com.venturewatch.protocol.PlayerCommand
+import com.venturewatch.protocol.PlayerInfo
+import com.venturewatch.protocol.Players
 import com.venturewatch.protocol.SnapRequest
 import com.venturewatch.protocol.StateUpdate
 import com.venturewatch.protocol.StepsDay
@@ -36,15 +43,19 @@ import com.venturewatch.transport.WatchLinkState
 import java.time.LocalDate
 import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
 /**
@@ -86,6 +97,16 @@ class WatchSync(
     private val stepGoal: Flow<Int?> = flowOf(null),
     /** Keeps the steps the watch sends; without it they are refused. */
     private val steps: StepsStore? = null,
+    /** The TVs for the watch's TV app; sent only to watches with the `players` cap. */
+    private val players: Flow<List<PlayerInfo>> = flowOf(emptyList()),
+    /** Runs a TV button from the watch: null when done, else the ack's error. Without it they are refused. */
+    private val playerCommand: (suspend (PlayerCommand) -> String?)? = null,
+    /** Settings → Watch brightness; sent only to watches with the `brightness` cap. */
+    private val brightness: Flow<BrightnessSetting>? = null,
+    /** The light around the phone (lux), collected only while the brightness is automatic. */
+    private val ambientLux: Flow<Float> = emptyFlow(),
+    /** The user changed the brightness on the watch. */
+    private val onWatchBrightness: suspend (Brightness) -> Unit = {},
     private val log: (LogCategory, String) -> Unit = { _, text -> Log.i(TAG, text) }
 ) {
     private val commands = WatchCommandHandler(
@@ -141,6 +162,18 @@ class WatchSync(
                             watch.send(q)
                         }
                     }
+                } else if (msg is PlayerCommand && playerCommand != null) {
+                    log(LogCategory.Command, "from watch: ${Summaries.message(msg)}")
+                    // Home Assistant may take a few seconds (a TV turning on): don't hold up other messages.
+                    scope.launch {
+                        val err = playerCommand.invoke(msg)
+                        if (err != null) log(LogCategory.Error, "${Summaries.message(msg)} failed: $err")
+                        watch.respond(msg, ok = err == null, err = err)
+                    }
+                } else if (msg is Brightness && brightness != null) {
+                    log(LogCategory.Command, "from watch: ${Summaries.message(msg)}")
+                    onWatchBrightness(msg)
+                    watch.respond(msg, ok = true)
                 } else if (msg is SnapRequest && snapshots != null) {
                     log(LogCategory.Command, "from watch: ${Summaries.message(msg)}")
                     snapshots.handle(msg)
@@ -158,6 +191,7 @@ class WatchSync(
     }
 
     /** Runs until the link drops; collectLatest cancels it, time loop included. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun syncWhileConnected() = coroutineScope {
         sendTime()
         launch {
@@ -209,6 +243,41 @@ class WatchSync(
             launch {
                 // A StateFlow: changes made while a send waits for its ack become one fresh message.
                 media.changes.collect { watch.send(media.now()) }
+            }
+        }
+        if (Brightness.CAP in caps && brightness != null) {
+            launch {
+                var level: Int? = null
+                brightness.flatMapLatest { s ->
+                    if (!s.auto) {
+                        flowOf(WatchBrightnessMath.message(s, null))
+                    } else {
+                        // The light sensor runs only while the brightness is automatic.
+                        merge(flowOf(null), ambientLux).map { lux ->
+                            if (lux !=
+                                null
+                            ) {
+                                level = WatchBrightnessMath.follow(level, WatchBrightnessMath.levelFor(lux))
+                            }
+                            WatchBrightnessMath.message(s, level)
+                        }
+                    }
+                }.distinctUntilChanged().collect { watch.send(it) }
+            }
+        }
+        if (Players.CAP in caps) {
+            launch {
+                var sent: List<PlayerInfo>? = null
+                var sentAt = 0L
+                players.collect { list ->
+                    val now = clockMs()
+                    // Positions move on by themselves on the watch: only a jump is news.
+                    if (TvMapping.sameShown(sent, sentAt, list, now)) return@collect
+                    if (watch.send(Players(0, list)) == SendResult.Ok) {
+                        sent = list
+                        sentAt = now
+                    }
+                }
             }
         }
         if (Cameras.CAP in caps) {

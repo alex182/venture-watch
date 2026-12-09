@@ -234,11 +234,14 @@ void test_navigation() {
   TEST_ASSERT_FALSE(vw::inMenuButton(100, 10));
   TEST_ASSERT_FALSE(vw::inMenuButton(10, 50));
   TEST_ASSERT_FALSE(vw::inMenuButton(10, 35, 30));  // the Venture screen's shorter header
-  TEST_ASSERT_EQUAL(vw::kDrawerClose, vw::drawerHit(220, 100, 4));  // outside the panel
-  TEST_ASSERT_EQUAL(0, vw::drawerHit(20, 0, 8));                     // no header: the first app
-  TEST_ASSERT_EQUAL(1, vw::drawerHit(20, 40, 8));
-  TEST_ASSERT_EQUAL(7, vw::drawerHit(199, 239, 8));  // 8 rows of 30 px fit
-  TEST_ASSERT_EQUAL(-1, vw::drawerHit(20, 239, 7));  // below the last app
+  // A 3 x 3 grid of 80 px tiles over the whole screen.
+  TEST_ASSERT_EQUAL(0, vw::drawerHit(0, 0, 9));
+  TEST_ASSERT_EQUAL(2, vw::drawerHit(239, 79, 9));
+  TEST_ASSERT_EQUAL(3, vw::drawerHit(10, 80, 9));
+  TEST_ASSERT_EQUAL(4, vw::drawerHit(120, 120, 9));
+  TEST_ASSERT_EQUAL(8, vw::drawerHit(239, 239, 9));
+  TEST_ASSERT_EQUAL(-1, vw::drawerHit(239, 239, 8));  // a tile without an app
+  TEST_ASSERT_EQUAL(vw::kDrawerClose, vw::drawerHit(240, 10, 9));
   TEST_ASSERT_TRUE(vw::inFindButton(100));
   TEST_ASSERT_FALSE(vw::inFindButton(200));
   // rowAt: rows of 48 from 46, 4 visible.
@@ -380,6 +383,40 @@ void test_steps() {
   TEST_ASSERT_EQUAL_STRING("1,234,567", buf);
 }
 
+void test_tv() {
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::TvHeaderHit::Back), static_cast<int>(vw::tvHeaderHit(10, 20)));
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::TvHeaderHit::Power), static_cast<int>(vw::tvHeaderHit(220, 20)));
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::TvHeaderHit::None), static_cast<int>(vw::tvHeaderHit(120, 20)));
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::TvHeaderHit::None), static_cast<int>(vw::tvHeaderHit(220, 60)));
+  TEST_ASSERT_EQUAL_STRING("Playing", vw::playerStateLabel("playing"));
+  TEST_ASSERT_EQUAL_STRING("Loading", vw::playerStateLabel("buffering"));
+  TEST_ASSERT_EQUAL_STRING("Unknown", vw::playerStateLabel("weird"));
+  TEST_ASSERT_TRUE(vw::playerIsOff("standby"));
+  TEST_ASSERT_TRUE(vw::playerIsOff(""));
+  TEST_ASSERT_FALSE(vw::playerIsOff("idle"));
+  TEST_ASSERT_FALSE(vw::playerIsOff("paused"));
+}
+
+void test_brightness() {
+  TEST_ASSERT_EQUAL(255, vw::backlightDuty(100));
+  TEST_ASSERT_EQUAL(64, vw::backlightDuty(50));  // half by eye is a quarter of the power
+  TEST_ASSERT_EQUAL(3, vw::backlightDuty(10));
+  TEST_ASSERT_EQUAL(2, vw::backlightDuty(1));   // never off
+  TEST_ASSERT_EQUAL(2, vw::backlightDuty(-5));
+  TEST_ASSERT_EQUAL(70, vw::stepScreenBrightness(60, true));
+  TEST_ASSERT_EQUAL(70, vw::stepScreenBrightness(65, true));
+  TEST_ASSERT_EQUAL(60, vw::stepScreenBrightness(65, false));
+  TEST_ASSERT_EQUAL(100, vw::stepScreenBrightness(100, true));
+  TEST_ASSERT_EQUAL(5, vw::stepScreenBrightness(10, false));
+  TEST_ASSERT_EQUAL(5, vw::stepScreenBrightness(5, false));
+  TEST_ASSERT_EQUAL(10, vw::stepScreenBrightness(5, true));
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::BriHit::Back), static_cast<int>(vw::brightnessHit(10, 10)));
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::BriHit::Down), static_cast<int>(vw::brightnessHit(50, 160)));
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::BriHit::Up), static_cast<int>(vw::brightnessHit(200, 160)));
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::BriHit::Auto), static_cast<int>(vw::brightnessHit(120, 220)));
+  TEST_ASSERT_EQUAL(static_cast<int>(vw::BriHit::None), static_cast<int>(vw::brightnessHit(120, 80)));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_spec_example_encodes_byte_for_byte);
@@ -401,5 +438,7 @@ int main() {
   RUN_TEST(test_cameras);
   RUN_TEST(test_music);
   RUN_TEST(test_steps);
+  RUN_TEST(test_tv);
+  RUN_TEST(test_brightness);
   return UNITY_END();
 }

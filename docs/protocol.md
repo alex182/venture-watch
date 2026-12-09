@@ -104,6 +104,9 @@ Unknown keys MUST be ignored (so later versions can add optional fields). Option
 | `media` | phone → watch | `active` bool, `access`, `app`?, `title`?, `artist`?, `album`?, `playing`, `pos`?, `dur`?, `vol` 0–100, `muted`, `art`? | yes |
 | `media_cmd` | watch → phone | `op`: `toggle`, `next`, `prev`, `vol_up`, `vol_down`, `mute`, `queue`, `play_item`; `qid`? | yes |
 | `queue` | phone → watch | `items`: up to 20 of `{qid, title ≤ 40, artist? ≤ 30}`, `cur`? | yes |
+| `players` | phone → watch | `items`: up to 4 of `{eid, name ≤ 20, st, app?, title?, sub?, pos?, dur?, vol? 0–100, muted, art?}` | yes |
+| `player_cmd` | watch → phone | `eid` string, `op`: `toggle`, `next`, `prev`, `vol_up`, `vol_down`, `mute`, `power` | yes |
+| `brightness` | both | `pct` 1–100, `auto` bool | yes |
 | `ping` | both | (none) | no, answered with `pong` |
 | `pong` | both | (none; `id` = the ping's id) | no |
 
@@ -278,6 +281,31 @@ A Music button: `toggle` (play/pause), `next`, `prev`, `vol_up`, `vol_down`, `mu
 ```
 
 The answer to `media_cmd` `queue`: up to 20 songs of the player's queue, in order: 2 before the one playing now (`cur`), that one, and what follows. `cur` is missing when the player doesn't say which entry plays. `qid` is the player's id of the entry, a number that fits 64 bits. `items` is empty when the player shares no queue (some don't). It is sent only when asked for; a watch asks again each time it shows the queue.
+
+### `players` (phone → watch)
+
+```json
+{"t":"players","id":50,"items":[{"eid":"media_player.living_room_shield","name":"Living room","st":"playing","app":"Netflix","title":"Chapter 3","sub":"House of Cards S1 E3","pos":1260000,"dur":3120000,"vol":35,"muted":false,"art":"5d1e0a7c"},{"eid":"media_player.bedroom_shield","name":"Bedroom","st":"off","vol":20,"muted":false}]}
+```
+
+The TVs for the watch's TV app: Home Assistant media players (an NVIDIA Shield through the Android TV Remote or Google Cast integration, a Chromecast, a smart TV), in the order the watch shows them. The user picks them in the phone app; until then, every player with "shield" in its name or entity id. The phone sends the whole list only to watches whose `hello` caps include `players`, after each connect and whenever anything the watch shows changes. It doesn't send it as a show plays: `pos` moves on by itself on the watch, as in `media`, and only a jump of more than 2 s is sent. `st` is Home Assistant's state: `playing`, `paused`, `idle`, `on`, `off`, `standby`, `buffering` or `unavailable` (a player the user picked that Home Assistant doesn't have is `unavailable`). `app` is the app or source, `sub` the artist, or the series and episode ("House of Cards S1 E3"), else the album. While off, standby or unavailable only `vol` and `muted` are sent. `vol` is missing when the player doesn't say. Text fields are cut as in `media` (`name` and `app` 20, `title` 60, `sub` 40). `art` is a short key that changes with the picture of what it plays; the watch asks for that picture with `snap` of the player's `eid`, and the phone answers with `img`, from Home Assistant's `entity_picture` (only from Home Assistant itself).
+
+### `player_cmd` (watch → phone)
+
+```json
+{"t":"player_cmd","id":13,"eid":"media_player.living_room_shield","op":"toggle"}
+```
+
+A TV button for the player `eid`: `toggle` (play/pause), `next`, `prev`, `vol_up`, `vol_down`, `mute` (mutes, or unmutes when muted), or `power` (turns it on when off or on standby, otherwise off). The phone calls Home Assistant's `media_player` service (`media_play_pause`, `media_next_track`, `media_previous_track`, `volume_up`, `volume_down`, `volume_mute`, `turn_on` / `turn_off`) and acks `ok:true` once Home Assistant has done it, or `failed` (Home Assistant refused or took more than 6 s), `ha_offline`, or `unknown_entity` for a player the watch isn't shown. The new state follows in `players`. `queue` and `play_item` are `bad_field` here, and `power` is `bad_field` in `media_cmd`. A phone app that doesn't know `player_cmd` answers `unknown_type`.
+
+### `brightness` (both directions)
+
+```json
+{"t":"brightness","id":60,"pct":70,"auto":true}
+{"t":"brightness","id":14,"pct":40,"auto":false}
+```
+
+The watch's screen brightness, in percent of full (1–100). Phone → watch, only to watches whose `hello` caps include `brightness`: the level to use now and whether it is automatic. It is sent after each connect and whenever either changes. In automatic mode the phone works the level out from its light sensor (10% in the dark, about 40% at 10 lux, 70% at 100 lux, 100% from 1000 lux) and sends it when it moves by 5 points or more. While the phone's proximity sensor is covered (a pocket), it keeps the last level. Before the first reading, or on a phone without a light sensor, it sends the level set by hand. Watch → phone: the user changed it on the watch: `auto` false sets `pct` by hand, and `auto` true goes back to automatic (`pct` is then what the watch shows). The phone saves it as its setting, acks, and sends the resulting `brightness` back. While its own change is waiting to be sent, or for its ack, the watch ignores the phone's `brightness`, so the user's last tap wins. A change made while the phone is away is sent after the next `hello`. A `pct` outside 1–100 is `bad_field`.
 
 ### `settings` (phone → watch)
 

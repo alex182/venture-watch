@@ -212,9 +212,9 @@ size_t colorSwatches(bool ct, bool rgb, const char** out, size_t max) {
 }
 
 int drawerHit(int x, int y, size_t appCount) {
-  if (x < 0 || x >= kDrawerW || y < kDrawerRowsTop) return kDrawerClose;
-  const int row = (y - kDrawerRowsTop) / kDrawerRowH;
-  return row < static_cast<int>(appCount) ? row : -1;
+  if (x < 0 || y < 0 || x >= kDrawerCols * kDrawerCell || y >= kDrawerCols * kDrawerCell) return kDrawerClose;
+  const int i = (y / kDrawerCell) * kDrawerCols + x / kDrawerCell;
+  return i < static_cast<int>(appCount) ? i : -1;
 }
 
 int rowAt(int y, int top, int rowH, size_t first, size_t visible, size_t count) {
@@ -312,6 +312,52 @@ int musicButtonAt(int x, int y) {
   if (y < kMusicBtnTop || y >= 240 || x < kMusicBtnX0) return -1;
   const int i = (x - kMusicBtnX0) / (kMusicBtnW + kMusicBtnGap);
   return i < 4 ? i : -1;  // a tap in a gap counts for the button on its left
+}
+
+int backlightDuty(int pct) {
+  if (pct < 1) pct = 1;
+  if (pct > 100) pct = 100;
+  const int duty = (255 * pct * pct + 5000) / 10000;
+  return duty < 2 ? 2 : duty;
+}
+
+int stepScreenBrightness(int pct, bool up) {
+  int next = up ? (pct / 10 + 1) * 10 : ((pct - 1) / 10) * 10;
+  if (next < kMinBrightness) next = kMinBrightness;
+  if (next > 100) next = 100;
+  return next;
+}
+
+BriHit brightnessHit(int x, int y) {
+  if (y >= 0 && y < kHeaderH) return x >= 0 && x < kMenuHitW ? BriHit::Back : BriHit::None;
+  if (y >= kBriBtnTop && y < kBriBtnBottom) return x < 120 ? BriHit::Down : BriHit::Up;
+  if (y >= kBriAutoTop && y < 240) return BriHit::Auto;
+  return BriHit::None;
+}
+
+TvHeaderHit tvHeaderHit(int x, int y) {
+  if (y < 0 || y >= kHeaderH) return TvHeaderHit::None;
+  if (x >= 0 && x < kMenuHitW) return TvHeaderHit::Back;
+  if (x >= kTvPowerX && x < 240) return TvHeaderHit::Power;
+  return TvHeaderHit::None;
+}
+
+const char* playerStateLabel(const char* st) {
+  static const struct {
+    const char* st;
+    const char* label;
+  } kLabels[] = {{"playing", "Playing"}, {"paused", "Paused"},   {"idle", "Idle"},
+                 {"on", "On"},           {"off", "Off"},         {"standby", "Standby"},
+                 {"buffering", "Loading"}, {"unavailable", "Unavailable"}};
+  for (const auto& l : kLabels) {
+    if (strcmp(st, l.st) == 0) return l.label;
+  }
+  return "Unknown";
+}
+
+bool playerIsOff(const char* st) {
+  return strcmp(st, "off") == 0 || strcmp(st, "standby") == 0 || strcmp(st, "unavailable") == 0 ||
+         strcmp(st, "unknown") == 0 || !*st;
 }
 
 void formatTrackTime(int64_t ms, char* out, size_t n) {

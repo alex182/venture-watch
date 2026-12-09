@@ -43,7 +43,7 @@ class FakeWatchTransportTest {
         assertEquals(
             listOf(
                 "notify", "lights", "switches", "locks", "vibrate", "weather", "hourly", "cameras", "find", "media",
-                "settings"
+                "players", "brightness", "settings"
             ),
             s.info.caps
         )

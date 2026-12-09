@@ -138,14 +138,14 @@ constexpr int kHeaderH = 44;
 constexpr int kMenuHitW = 64;
 inline bool inMenuButton(int x, int y, int headerH = kHeaderH) { return x >= 0 && x < kMenuHitW && y >= 0 && y < headerH; }
 
-// The app drawer: a panel on the left with one row per app, from the top (no header:
-// 8 apps fill the screen; a tap beside the panel or a swipe left closes it).
-constexpr int kDrawerW = 200;
-constexpr int kDrawerRowsTop = 0;
-constexpr int kDrawerRowH = 30;
-constexpr int kDrawerClose = -2;  // a tap outside the panel
-// Which app row (0..appCount-1) is at (x, y); kDrawerClose outside the panel;
-// -1 on the panel but below the last row.
+// The app drawer: the whole screen, a grid of kDrawerCols x kDrawerCols tiles of
+// kDrawerCell px, one per app, in rows from the top left. A swipe (or a double press)
+// closes it.
+constexpr int kDrawerCols = 3;
+constexpr int kDrawerCell = 80;
+constexpr int kDrawerClose = -2;  // off the screen
+// Which app (0..appCount-1) is at (x, y); -1 on a tile without an app; kDrawerClose
+// off the screen.
 int drawerHit(int x, int y, size_t appCount);
 
 // A list of `count` rows of rowH px from y = top, showing `visible` rows from `first`.
@@ -188,6 +188,35 @@ void formatTrackTime(int64_t ms, char* out, size_t n);
 // The position now: pos was at watch time `at` (ms) and moves on while playing,
 // never past dur (dur <= 0: unknown). pos < 0: unknown, stays so.
 int64_t trackPosition(int64_t pos, uint32_t at, uint32_t now, bool playing, int64_t dur);
+
+// ---- TV ---------------------------------------------------------------------------
+
+// The TV app (docs/protocol.md "players"): a list of up to 4 players, two a screen, and
+// one player with the Music app's layout (art, text, bar, 4 buttons). Its header has
+// back on the left and power on the right.
+constexpr int kTvRowH = 97;
+constexpr size_t kTvVisible = 2;
+constexpr int kTvPowerX = 188;  // the power button: x 188-240 of the header
+enum class TvHeaderHit { None, Back, Power };
+TvHeaderHit tvHeaderHit(int x, int y);
+// What Home Assistant's state says in words: "Playing", "Paused", "Off", ...
+const char* playerStateLabel(const char* st);
+// Off, on standby or unavailable: nothing to show or control but power.
+bool playerIsOff(const char* st);
+
+// ---- Brightness ----------------------------------------------------------------------
+
+// The backlight's PWM duty (0-255) for a brightness in percent: by eye, so the low end gets
+// the fine steps (duty grows with the square), never fully off (1% is still lit).
+int backlightDuty(int pct);
+// The Brightness screen's - and + : 10% steps, from 5% to 100%.
+constexpr int kMinBrightness = 5;
+int stepScreenBrightness(int pct, bool up);
+// The Brightness screen (swipe down on the clock): back in the header, then the level,
+// - and + side by side, and Auto across the bottom.
+constexpr int kBriBtnTop = 140, kBriBtnBottom = 198, kBriAutoTop = 202;
+enum class BriHit { None, Back, Down, Up, Auto };
+BriHit brightnessHit(int x, int y);
 
 // ---- Steps ----------------------------------------------------------------------
 

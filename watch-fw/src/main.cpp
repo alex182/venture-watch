@@ -235,7 +235,7 @@ int lastDrawnBattery = -2;  // the battery percent on screen (-1: none shown)
 // and the controls), the 7-day weather and the notification list. Each app's screens
 // have a menu button top left; the screens they open (a light, a day's hours, one
 // notification) have a back arrow instead.
-enum class Screen { Clock, Venture, Light, Weather, Hours, Notifs, Notif, Cameras, Camera, Find, Music, Queue, Steps };
+enum class Screen { Clock, Venture, Light, Weather, Hours, Notifs, Notif, Cameras, Camera, Find, Music, Queue, Steps, Tv, Player, Bright };
 bool drawerOpen = false;
 struct App {
   const char* name;
@@ -243,8 +243,8 @@ struct App {
 };
 const App kApps[] = {
     {"Clock", Screen::Clock},     {"Controls", Screen::Venture}, {"Weather", Screen::Weather},
-    {"Steps", Screen::Steps},     {"Music", Screen::Music},      {"Cameras", Screen::Cameras},
-    {"Alerts", Screen::Notifs},   {"Find phone", Screen::Find},
+    {"Steps", Screen::Steps},     {"Music", Screen::Music},      {"TV", Screen::Tv},
+    {"Cameras", Screen::Cameras}, {"Alerts", Screen::Notifs},    {"Find phone", Screen::Find},
 };
 constexpr size_t kAppCount = sizeof(kApps) / sizeof(kApps[0]);
 
@@ -352,6 +352,57 @@ enum class QueueUi : uint8_t { Idle, Loading, Ready, Failed };
 QueueUi queueUi = QueueUi::Idle;
 char queueErr[24] = "";
 
+// TV (docs/protocol.md "players"): media players in Home Assistant, as the phone said last.
+// Positions move on by themselves while playing, as in Music.
+constexpr size_t kMaxPlayers = 4;
+struct Player {
+  char eid[64];
+  char name[24];
+  char st[14];  // Home Assistant's state: playing, paused, idle, on, off, standby, ...
+  char app[24];
+  char title[64];
+  char sub[44];   // artist, or series and episode
+  int64_t pos, dur;
+  uint32_t posAt;
+  int vol;  // -1: unknown
+  bool muted;
+  char art[20];  // the phone's key of the picture; "" without one
+};
+Player players[kMaxPlayers];
+size_t playerCount = 0;
+bool playersKnown = false;  // a "players" since the link came up
+size_t tvFirst = 0;         // first row of the TV list
+size_t playerOpen = 0;      // the player on the Player screen
+char playerOpenEid[64] = "";
+Picture tvArt;              // 96x96 picture of what playerArtEid plays
+char tvArtEid[64] = "";
+char tvArtKey[20] = "";
+bool tvVolume = false;      // the bottom row shows volume buttons
+int tvPressed = -1;
+uint32_t tvPressedUntil = 0;
+bool tvAsked = false;       // tvCmdId waits for its ack
+uint16_t tvCmdId = 0;
+char tvOp[12] = "";         // the button waiting for its ack
+char tvOpEid[64] = "";
+char tvPrevSt[14] = "";     // the state before an optimistic play/pause
+char tvErr[24] = "";
+uint32_t tvErrUntil = 0;
+
+// Brightness (docs/protocol.md "brightness"): the backlight's level, set by the phone (its
+// light sensor, or by hand in the app) or by hand on the watch (swipe down on the clock).
+// Kept in flash, so the watch starts as it was. A change on the watch goes to the phone
+// kBriSendDelayMs after the last tap, so a run of taps is one message.
+constexpr uint8_t kBlChannel = 7;
+Preferences screenPrefs;
+int briPct = 60;
+bool briAuto = true;
+uint32_t briSendDue = 0;  // a change on the watch waits to be sent (0: none)
+bool briUnsent = false;   // changed while the phone was away: sent after its hello
+bool briAsked = false;
+uint16_t briId = 0;
+char briErr[24] = "";
+uint32_t tvDrawnSecond = 0;
+
 // Steps (docs/protocol.md "steps"): the BMA423's step counter, read every second, added
 // up per local hour for the last 7 days and kept in flash. Each day goes to the phone
 // when it changes (today at most once a minute) and all of them after each connect.
@@ -428,6 +479,9 @@ void setupSteps();
 void renderSteps();
 void showScreen(Screen to, const char* why);
 void onMusicButton(int b);
+void showTvError(const char* err);
+void applyBacklight();
+void openPlayer(size_t i, const char* why);
 void wantStaleThumbs();
 
 // Touch: polled every kTouchPollMs; a gesture is classified when the finger lifts.
@@ -583,6 +637,8 @@ void sendHello() {
   if (camerasOk) caps.add("cameras");
   caps.add("find");
   caps.add("media");
+  caps.add("players");
+  caps.add("brightness");
   if (stepsOk) caps.add("steps");
   sendTracked(doc, false);
 }
@@ -653,6 +709,14 @@ void runRetries() {
         mediaAsked = false;
         showMediaError("no answer");
       }
+      if (tvAsked && p.id == tvCmdId) {
+        tvAsked = false;
+        showTvError("no answer");
+      }
+      if (briAsked && p.id == briId) {
+        briAsked = false;
+        briUnsent = true;  // try again after the next hello
+      }
       if (stepsAsked && p.id == stepsAskId) onStepsAck(false, "no answer");
       if (p.isCmd) {
         cmdUi = CmdUi::NotSent;
@@ -697,6 +761,9 @@ Camera* findCamera(const char* eid) {
 // album art, or nowhere.
 Picture* pictureFor(const char* eid, int w, int h) {
   if (strcmp(eid, kArtEid) == 0) return w == vw::kArtSide && h == vw::kArtSide ? &art : nullptr;
+  if (strncmp(eid, "media_player.", 13) == 0) {
+    return w == vw::kArtSide && h == vw::kArtSide && strcmp(eid, tvArtEid) == 0 ? &tvArt : nullptr;
+  }
   if (w == vw::kThumbW && h == vw::kThumbH) {
     Camera* c = findCamera(eid);
     return c ? &c->thumb : nullptr;
@@ -842,6 +909,49 @@ const char* applyCameras(JsonDocument& doc) {
     }
   }
   if (currentScreen == Screen::Cameras) wantStaleThumbs();
+  dirty = true;
+  return nullptr;
+}
+
+// The full list from the phone. The open player stays open while it is in the list.
+const char* applyPlayers(JsonDocument& doc) {
+  JsonArray items = doc["items"];
+  if (items.isNull() || items.size() > kMaxPlayers) return kErrBadField;
+  for (JsonObject it : items) {
+    if (!it["eid"].is<const char*>() || !it["name"].is<const char*>() || !it["st"].is<const char*>()) {
+      return kErrBadField;
+    }
+    if (!it["vol"].isNull() && (!it["vol"].is<int>() || it["vol"] < 0 || it["vol"] > 100)) return kErrBadField;
+  }
+  playerCount = 0;
+  const uint32_t now = millis();
+  for (JsonObject it : items) {
+    Player& p = players[playerCount++];
+    strlcpy(p.eid, it["eid"], sizeof(p.eid));
+    toAscii(it["name"], p.name, sizeof(p.name));
+    strlcpy(p.st, it["st"], sizeof(p.st));
+    toAscii(it["app"] | "", p.app, sizeof(p.app));
+    toAscii(it["title"] | "", p.title, sizeof(p.title));
+    toAscii(it["sub"] | "", p.sub, sizeof(p.sub));
+    p.pos = it["pos"].is<int64_t>() ? it["pos"].as<int64_t>() : -1;
+    p.dur = it["dur"].is<int64_t>() && it["dur"].as<int64_t>() > 0 ? it["dur"].as<int64_t>() : -1;
+    p.posAt = now;
+    p.vol = it["vol"] | -1;
+    p.muted = it["muted"] | false;
+    strlcpy(p.art, it["art"] | "", sizeof(p.art));
+  }
+  playersKnown = true;
+  Serial.printf("EV players: %u\n", static_cast<unsigned>(playerCount));
+  if (currentScreen == Screen::Player) {
+    bool found = false;
+    for (size_t i = 0; i < playerCount; i++) {
+      if (strcmp(players[i].eid, playerOpenEid) == 0) {
+        playerOpen = i;
+        found = true;
+      }
+    }
+    if (!found) currentScreen = Screen::Tv;  // removed on the phone
+  }
   dirty = true;
   return nullptr;
 }
@@ -995,6 +1105,22 @@ const char* apply(const char* t, JsonDocument& doc) {
     dirty = true;
     return nullptr;
   }
+  if (strcmp(t, "players") == 0) return applyPlayers(doc);
+  if (strcmp(t, "brightness") == 0) {
+    if (!doc["pct"].is<int>() || doc["pct"] < 1 || doc["pct"] > 100 || !doc["auto"].is<bool>()) return kErrBadField;
+    if (briSendDue || briUnsent || briAsked) return nullptr;  // the user's own change is on its way: it wins
+    const int pct = doc["pct"];
+    const bool autoNow = doc["auto"];
+    if (autoNow != briAuto) screenPrefs.putBool("auto", autoNow);
+    if (pct != briPct) screenPrefs.putUChar("pct", static_cast<uint8_t>(pct));
+    briAuto = autoNow;
+    briPct = pct;
+    briErr[0] = '\0';
+    applyBacklight();
+    Serial.printf("EV brightness %d%%%s\n", briPct, briAuto ? " (auto)" : "");
+    if (currentScreen == Screen::Bright) dirty = true;
+    return nullptr;
+  }
   if (strcmp(t, "queue") == 0) {
     JsonArray items = doc["items"];
     if (items.isNull() || items.size() > kMaxQueue) return kErrBadField;
@@ -1092,6 +1218,22 @@ void handleAck(JsonDocument& doc) {
         showMediaError(doc["err"] | "failed");
       }
     }
+    if (briAsked && p.id == briId) {
+      briAsked = false;
+      if (!ok) {
+        const char* err = doc["err"] | "failed";
+        strlcpy(briErr, strcmp(err, "unknown_type") == 0 ? "update the app" : err, sizeof(briErr));
+        dirty = true;
+      }
+    }
+    if (tvAsked && p.id == tvCmdId) {
+      tvAsked = false;
+      if (ok) {
+        tvOp[0] = '\0';
+      } else {
+        showTvError(doc["err"] | "failed");
+      }
+    }
     if (findAsked && p.id == findId) {
       findAsked = false;
       if (!ok) {
@@ -1147,7 +1289,10 @@ void handleMessage(const char* msg, size_t len) {
   ok = err == nullptr;
   seen.remember(id, ok, err);
   sendAck(id, ok, err);
-  if (ok && strcmp(t, "hello") == 0) sendHello();
+  if (ok && strcmp(t, "hello") == 0) {
+    sendHello();
+    if (briUnsent) briSendDue = millis() + 1;  // the change made while the phone was away
+  }
 }
 
 void onConnect(uint16_t conn) {
@@ -1189,6 +1334,14 @@ void onDisconnect() {
   }
   media.known = false;
   mediaAsked = false;
+  playersKnown = false;
+  tvAsked = false;
+  if (briAsked) briUnsent = true;
+  briAsked = false;
+  if (tvArt.state == PicState::Wanted || tvArt.state == PicState::Loading) {
+    tvArt.state = PicState::Idle;
+    tvArtKey[0] = '\0';  // asked for again when the phone is back
+  }
   stepsAsked = false;
   if (queueUi == QueueUi::Loading) {
     queueUi = QueueUi::Failed;
@@ -2085,14 +2238,16 @@ void drawSpeaker(int cx, int cy, bool muted) {
   }
 }
 
-void drawMusicButton(int i) {
+// One of the 4 buttons of Music and TV: prev / play-pause / next / volume, or in volume
+// mode down / mute / up / back.
+void drawMediaButton(int i, bool volumeMode, bool pressed, bool playing, bool muted) {
   const int x = vw::kMusicBtnX0 + i * (vw::kMusicBtnW + vw::kMusicBtnGap);
   const int y = vw::kMusicBtnTop, h = 240 - vw::kMusicBtnTop - 1, w = vw::kMusicBtnW;
   const int cx = x + w / 2, cy = y + h / 2;
-  if (musicPressed == i) screen.fillRoundRect(x, y, w, h, 10, kGrey);
+  if (pressed) screen.fillRoundRect(x, y, w, h, 10, kGrey);
   screen.drawRoundRect(x, y, w, h, 10, kWhite);
   screen.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 9, kWhite);
-  if (!musicVolume) {
+  if (!volumeMode) {
     switch (i) {
       case 0:  // previous: |<<
         screen.fillRect(cx - 14, cy - 10, 4, 20, kWhite);
@@ -2100,7 +2255,7 @@ void drawMusicButton(int i) {
         screen.fillTriangle(cx + 1, cy, cx + 12, cy - 10, cx + 12, cy + 10, kWhite);
         break;
       case 1:
-        if (media.playing) {
+        if (playing) {
           screen.fillRect(cx - 10, cy - 12, 7, 24, kWhite);
           screen.fillRect(cx + 3, cy - 12, 7, 24, kWhite);
         } else {
@@ -2112,13 +2267,13 @@ void drawMusicButton(int i) {
         screen.fillTriangle(cx - 1, cy - 10, cx - 1, cy + 10, cx + 10, cy, kWhite);
         screen.fillRect(cx + 10, cy - 10, 4, 20, kWhite);
         break;
-      default: drawSpeaker(cx, cy, media.muted); break;
+      default: drawSpeaker(cx, cy, muted); break;
     }
     return;
   }
   switch (i) {
     case 0: screen.fillRect(cx - 11, cy - 2, 22, 5, kWhite); break;  // -
-    case 1: drawSpeaker(cx, cy, !media.muted); break;                // what a tap does: mute or unmute
+    case 1: drawSpeaker(cx, cy, !muted); break;                // what a tap does: mute or unmute
     case 2:                                                          // +
       screen.fillRect(cx - 11, cy - 2, 22, 5, kWhite);
       screen.fillRect(cx - 2, cy - 11, 5, 22, kWhite);
@@ -2126,6 +2281,8 @@ void drawMusicButton(int i) {
     default: screen.fillTriangle(cx - 10, cy, cx + 6, cy - 12, cx + 6, cy + 12, kWhite); break;  // back
   }
 }
+
+void drawMusicButton(int i) { drawMediaButton(i, musicVolume, musicPressed == i, media.playing, media.muted); }
 
 // A note when there is no album art.
 void drawNoArt() {
@@ -2311,6 +2468,374 @@ void renderMusic() {
     screen.setTextDatum(TL_DATUM);
   }
   for (int i = 0; i < 4; i++) drawMusicButton(i);
+}
+
+// ---- TV ---------------------------------------------------------------------------
+
+void showTvError(const char* err) {
+  // Undo what the button showed at once.
+  for (size_t i = 0; i < playerCount; i++) {
+    Player& p = players[i];
+    if (strcmp(p.eid, tvOpEid) != 0) continue;
+    if (strcmp(tvOp, "toggle") == 0 && tvPrevSt[0]) {
+      p.pos = vw::trackPosition(p.pos, p.posAt, millis(), strcmp(p.st, "playing") == 0, p.dur);
+      p.posAt = millis();
+      strlcpy(p.st, tvPrevSt, sizeof(p.st));
+    } else if (strcmp(tvOp, "mute") == 0) {
+      p.muted = !p.muted;
+    }
+  }
+  tvOp[0] = '\0';
+  strlcpy(tvErr, strcmp(err, "unknown_type") == 0 ? "update the app" : err, sizeof(tvErr));
+  tvErrUntil = millis() + 3000;
+  if (tvErrUntil == 0) tvErrUntil = 1;
+  Serial.printf("EV TV button not done: %s\n", tvErr);
+  dirty = true;
+}
+
+void sendPlayerCmd(Player& p, const char* op) {
+  strlcpy(tvOp, op, sizeof(tvOp));
+  strlcpy(tvOpEid, p.eid, sizeof(tvOpEid));
+  if (!connected || !phoneHello) return showTvError("no phone");
+  JsonDocument doc;
+  doc["t"] = "player_cmd";
+  doc["eid"] = p.eid;
+  doc["op"] = op;
+  tvCmdId = sendTracked(doc, false);
+  tvAsked = true;
+  Serial.printf("EV TV %s: %s\n", p.eid, op);
+}
+
+// The Player screen's buttons, as in Music. Play-pause and mute show their new state at
+// once; the phone's next "players" corrects it.
+void onTvButton(int b) {
+  if (b < 0 || playerOpen >= playerCount) return;
+  Player& p = players[playerOpen];
+  tvPressed = b;
+  tvPressedUntil = millis() + 250;
+  dirty = true;
+  if (!tvVolume) {
+    switch (b) {
+      case 0: return sendPlayerCmd(p, "prev");
+      case 1: {
+        tvPrevSt[0] = '\0';
+        const bool playing = strcmp(p.st, "playing") == 0;
+        if (playing || strcmp(p.st, "paused") == 0) {
+          strlcpy(tvPrevSt, p.st, sizeof(tvPrevSt));
+          p.pos = vw::trackPosition(p.pos, p.posAt, millis(), playing, p.dur);
+          p.posAt = millis();
+          strlcpy(p.st, playing ? "paused" : "playing", sizeof(p.st));
+        }
+        return sendPlayerCmd(p, "toggle");
+      }
+      case 2: return sendPlayerCmd(p, "next");
+      default: tvVolume = true; return;
+    }
+  }
+  switch (b) {
+    case 0: return sendPlayerCmd(p, "vol_down");
+    case 1: p.muted = !p.muted; return sendPlayerCmd(p, "mute");
+    case 2: return sendPlayerCmd(p, "vol_up");
+    default: tvVolume = false; return;
+  }
+}
+
+void openPlayer(size_t i, const char* why) {
+  if (i >= playerCount) return;
+  playerOpen = i;
+  strlcpy(playerOpenEid, players[i].eid, sizeof(playerOpenEid));
+  tvVolume = false;
+  if (currentScreen == Screen::Player) {  // swiped: the header names it
+    Serial.printf("EV %s: player %s\n", why, players[i].name);
+    dirty = true;
+    return;
+  }
+  showScreen(Screen::Player, why);
+}
+
+// "Playing - Netflix", or just the state.
+void playerStatus(const Player& p, char* out, size_t n) {
+  const char* label = vw::playerStateLabel(p.st);
+  if (p.app[0] && !vw::playerIsOff(p.st)) {
+    snprintf(out, n, "%s - %s", label, p.app);
+  } else {
+    strlcpy(out, label, n);
+  }
+}
+
+// A TV in grey where the picture goes when there is none.
+void drawNoTvPicture() {
+  const int x = vw::kArtX, y = vw::kArtY, s = vw::kArtSide;
+  screen.drawRoundRect(x, y, s, s, 8, kGrey);
+  screen.drawRoundRect(x + 14, y + 22, s - 28, 44, 4, kGrey);
+  screen.drawRoundRect(x + 15, y + 23, s - 30, 42, 3, kGrey);
+  screen.fillRect(x + s / 2 - 3, y + 66, 6, 8, kGrey);
+  screen.fillRect(x + s / 2 - 18, y + 74, 36, 4, kGrey);
+}
+
+// Power: a circle open at the top with a bar through the gap.
+void drawPowerIcon(int cx, int cy, uint16_t color) {
+  for (int r = 10; r <= 12; r++) screen.drawCircle(cx, cy, r, color);
+  screen.fillRect(cx - 6, cy - 14, 12, 9, kBlack);
+  screen.fillRect(cx - 2, cy - 15, 4, 14, color);
+}
+
+// TV app: two players a screen, each with its name, what it is doing and what it plays.
+void renderTv() {
+  screen.fillSprite(kBlack);
+  drawHeader(false, "TV");
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextDatum(TL_DATUM);
+  screen.setTextColor(kWhite, kBlack);
+  if (!connected || !phoneHello || !playersKnown) {
+    drawWrapped(connected && phoneHello ? "Waiting for the phone app" : "Waiting for the phone", 8,
+                kListAreaTop + 12, 224, 26, 3);
+    return;
+  }
+  if (playerCount == 0) {
+    drawWrapped("No TVs. Pick them in the phone app: Settings, TV.", 8, kListAreaTop + 12, 224, 26, 5);
+    return;
+  }
+  tvDrawnSecond = millis() / 1000;
+  tvFirst = vw::scrollList(tvFirst, playerCount, vw::kTvVisible, 0);
+  for (size_t row = 0; row < vw::kTvVisible && tvFirst + row < playerCount; row++) {
+    const Player& p = players[tvFirst + row];
+    const int y = kListAreaTop + static_cast<int>(row) * vw::kTvRowH;
+    if (row > 0) screen.drawFastHLine(0, y, 232, kGrey);
+    screen.setFreeFont(&FreeSansBold12pt7b);
+    screen.setTextColor(kWhite, kBlack);
+    drawWrapped(p.name, 8, y + 4, 222, 26, 1);
+    char status[48];
+    playerStatus(p, status, sizeof(status));
+    screen.setFreeFont(&FreeSansBold9pt7b);
+    const bool off = vw::playerIsOff(p.st);
+    screen.setTextColor(off ? kGrey : kYellow, kBlack);
+    drawWrapped(status, 8, y + 31, 222, 18, 1);
+    if (!off) {
+      screen.setTextColor(kWhite, kBlack);
+      drawWrapped(p.title, 8, y + 51, 222, 18, 1);
+      screen.setTextColor(kGrey, kBlack);
+      drawWrapped(p.sub, 8, y + 70, 222, 18, 1);
+      if (p.dur > 0) {
+        const int64_t pos = vw::trackPosition(p.pos, p.posAt, millis(), strcmp(p.st, "playing") == 0, p.dur);
+        const int bw = 222;
+        screen.drawRect(8, y + 90, bw, 4, kGrey);
+        if (pos > 0) screen.fillRect(8, y + 90, static_cast<int>(static_cast<int64_t>(bw) * pos / p.dur), 4, kWhite);
+      }
+    }
+  }
+  drawScrollbar(tvFirst, vw::kTvVisible, playerCount, kListAreaTop, 238);
+}
+
+// One player, laid out like Music: the picture, title, subtitle and state; a bar with the
+// time (or the volume); four buttons. Back and power in the header; swipe for the next one.
+void renderPlayer() {
+  if (playerOpen >= playerCount) {
+    currentScreen = Screen::Tv;
+    renderTv();
+    return;
+  }
+  const Player& p = players[playerOpen];
+  const bool off = vw::playerIsOff(p.st);
+  const bool playing = strcmp(p.st, "playing") == 0;
+  tvDrawnSecond = millis() / 1000;
+  screen.fillSprite(kBlack);
+  // Header: back, the name, "1/2" (where you are), power.
+  drawBackIcon();
+  screen.setTextDatum(TL_DATUM);
+  int nameRight = vw::kTvPowerX - 4;
+  if (playerCount > 1) {
+    char where[8];
+    snprintf(where, sizeof(where), "%u/%u", static_cast<unsigned>(playerOpen + 1), static_cast<unsigned>(playerCount));
+    screen.setFreeFont(&FreeSansBold9pt7b);
+    screen.setTextColor(kGrey, kBlack);
+    screen.setTextDatum(TR_DATUM);
+    screen.drawString(where, nameRight, 14);
+    nameRight -= screen.textWidth(where) + 6;
+    screen.setTextDatum(TL_DATUM);
+  }
+  // The name in one line; too long: smaller, in two.
+  screen.setTextColor(kWhite, kBlack);
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  if (screen.textWidth(p.name) <= nameRight - 30) {
+    drawWrapped(p.name, 30, 10, nameRight - 30, 26, 1);
+  } else {
+    screen.setFreeFont(&FreeSansBold9pt7b);
+    const bool two = screen.textWidth(p.name) > nameRight - 30;
+    drawWrapped(p.name, 30, two ? 3 : 13, nameRight - 30, 19, 2);
+    screen.setFreeFont(&FreeSansBold12pt7b);
+  }
+  drawPowerIcon(214, 22, off ? kWhite : kYellow);
+  screen.drawFastHLine(0, vw::kHeaderH, 240, kGrey);
+  // The picture of what it plays.
+  const bool showArt = !off && p.art[0] && tvArt.has && tvArt.px && strcmp(tvArtEid, p.eid) == 0 &&
+                       strcmp(tvArtKey, p.art) == 0;
+  if (showArt) {
+    screen.pushImage(vw::kArtX, vw::kArtY, vw::kArtSide, vw::kArtSide, tvArt.px);
+  } else {
+    drawNoTvPicture();
+  }
+  const int tx = vw::kArtX + vw::kArtSide + 8, tw = 236 - tx;
+  char status[48];
+  playerStatus(p, status, sizeof(status));
+  if (off || (!p.title[0] && !p.sub[0])) {
+    drawWrapped(vw::playerStateLabel(p.st), tx, 52, tw, 25, 2);
+    screen.setFreeFont(&FreeSansBold9pt7b);
+    screen.setTextColor(kGrey, kBlack);
+    if (off) {
+      drawWrapped("Power (top right) turns it on", tx, 104, tw, 20, 3);
+    } else if (p.app[0]) {
+      drawWrapped(p.app, tx, 104, tw, 20, 2);
+    }
+  } else {
+    const char* t = p.title[0] ? p.title : p.app;
+    if (widestWord(t) > tw) {
+      screen.setFreeFont(&FreeSansBold9pt7b);
+      drawWrapped(t, tx, 50, tw, 17, 3);
+    } else {
+      drawWrapped(t, tx, 50, tw, 25, 2);
+    }
+    screen.setFreeFont(&FreeSansBold9pt7b);
+    screen.setTextColor(kYellow, kBlack);
+    drawWrapped(p.sub, tx, 102, tw, 20, 1);
+    screen.setTextColor(kGrey, kBlack);
+    drawWrapped(status, tx, 126, tw, 20, 1);
+  }
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  // The bar and the line below it: the time, or the volume.
+  const int bx = 8, bw = 224, by = vw::kMusicBarY, bh = vw::kMusicBarH;
+  const int textY = by + bh + 4;
+  char left[40] = "", right[16] = "";
+  int fill = -1;
+  uint16_t fillColor = kWhite;
+  if (tvVolume) {
+    if (p.vol >= 0) {
+      fill = p.muted ? 0 : bw * p.vol / 100;
+      fillColor = kYellow;
+    }
+    if (p.muted) {
+      strlcpy(left, "Muted", sizeof(left));
+    } else if (p.vol >= 0) {
+      snprintf(left, sizeof(left), "Volume %d%%", p.vol);
+    } else {
+      strlcpy(left, "Volume", sizeof(left));
+    }
+  } else if (!off && p.pos >= 0) {
+    const int64_t pos = vw::trackPosition(p.pos, p.posAt, millis(), playing, p.dur);
+    vw::formatTrackTime(pos, left, sizeof(left));
+    if (p.dur > 0) {
+      vw::formatTrackTime(p.dur, right, sizeof(right));
+      fill = pos > 0 ? static_cast<int>(static_cast<int64_t>(bw) * pos / p.dur) : 0;
+    }
+  }
+  if (fill >= 0) {
+    screen.drawRect(bx, by, bw, bh, kGrey);
+    if (fill > 0) screen.fillRect(bx, by, fill, bh, fillColor);
+  }
+  if (tvErrUntil) {
+    snprintf(left, sizeof(left), "Not sent: %s", tvErr);
+    right[0] = '\0';
+  }
+  screen.setTextColor(tvErrUntil ? kYellow : kWhite, kBlack);
+  if (tvErrUntil) screen.setFreeFont(&FreeSansBold9pt7b);
+  screen.drawString(left, bx, textY + (tvErrUntil ? 4 : 0));
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  if (right[0]) {
+    screen.setTextDatum(TR_DATUM);
+    screen.drawString(right, bx + bw, textY);
+    screen.setTextDatum(TL_DATUM);
+  }
+  for (int i = 0; i < 4; i++) drawMediaButton(i, tvVolume, tvPressed == i, playing, p.muted);
+}
+
+// ---- Brightness -------------------------------------------------------------------
+
+void applyBacklight() {
+  if (screenLocked && peekUntil == 0) return;  // the screen is off
+  ledcWrite(kBlChannel, vw::backlightDuty(briPct));
+}
+
+// The backlight as PWM on GPIO 15, at the level kept in flash.
+void setupBrightness() {
+  screenPrefs.begin("screen", false);
+  briAuto = screenPrefs.getBool("auto", true);
+  briPct = screenPrefs.getUChar("pct", 60);
+  if (briPct < 1 || briPct > 100) briPct = 60;
+  ledcSetup(kBlChannel, 5000, 8);
+  ledcAttachPin(TFT_BL, kBlChannel);
+  applyBacklight();
+  Serial.printf("EV brightness %d%%%s\n", briPct, briAuto ? " (auto)" : "");
+}
+
+// A tap on the Brightness screen: by hand (-, +) or automatic. Shown at once, sent soon.
+void changeBrightness(int pct, bool autoNow, const char* why) {
+  briPct = pct;
+  briAuto = autoNow;
+  briErr[0] = '\0';
+  screenPrefs.putBool("auto", briAuto);
+  screenPrefs.putUChar("pct", static_cast<uint8_t>(briPct));
+  applyBacklight();
+  briSendDue = millis() + kBriSendDelayMs;
+  if (briSendDue == 0) briSendDue = 1;
+  Serial.printf("EV %s: brightness %d%%%s\n", why, briPct, briAuto ? " (auto)" : "");
+  dirty = true;
+}
+
+void runBrightness() {
+  if (!briSendDue || static_cast<int32_t>(millis() - briSendDue) < 0) return;
+  briSendDue = 0;
+  if (!connected || !phoneHello) {
+    briUnsent = true;
+    return;
+  }
+  JsonDocument doc;
+  doc["t"] = "brightness";
+  doc["pct"] = briPct;
+  doc["auto"] = briAuto;
+  briId = sendTracked(doc, false);
+  briAsked = true;
+  briUnsent = false;
+}
+
+// Brightness: the level in large type, how it is set, a bar, - and +, and Auto.
+void renderBright() {
+  screen.fillSprite(kBlack);
+  drawHeader(true, "Brightness");
+  char big[8];
+  snprintf(big, sizeof(big), "%d%%", briPct);
+  screen.setFreeFont(&FreeSansBold24pt7b);
+  screen.setTextDatum(MC_DATUM);
+  screen.setTextColor(kWhite, kBlack);
+  screen.drawString(big, 120, 72);
+  screen.setFreeFont(&FreeSansBold9pt7b);
+  screen.setTextColor(briErr[0] ? kYellow : kGrey, kBlack);
+  char line[40];
+  if (briErr[0]) {
+    snprintf(line, sizeof(line), "Not sent: %s", briErr);
+  } else {
+    strlcpy(line, briAuto ? "Automatic: the phone's light" : "Set by hand", sizeof(line));
+  }
+  screen.drawString(line, 120, 106);
+  screen.drawRect(8, 122, 224, 10, kGrey);
+  screen.fillRect(8, 122, 224 * briPct / 100, 10, kYellow);
+  // - and +
+  for (int i = 0; i < 2; i++) {
+    const int x = i == 0 ? 4 : 124, w = 112, y = vw::kBriBtnTop, h = vw::kBriBtnBottom - vw::kBriBtnTop;
+    screen.drawRoundRect(x, y, w, h, 10, kWhite);
+    screen.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 9, kWhite);
+    const int cx = x + w / 2, cy = y + h / 2;
+    screen.fillRect(cx - 14, cy - 3, 28, 6, kWhite);
+    if (i == 1) screen.fillRect(cx - 3, cy - 14, 6, 28, kWhite);
+  }
+  // Auto: yellow and thick while on.
+  const int y = vw::kBriAutoTop, h = 238 - y;
+  for (int k = 0; k < (briAuto ? 3 : 2); k++) {
+    screen.drawRoundRect(4 + k, y + k, 232 - 2 * k, h - 2 * k, 10, briAuto ? kYellow : kWhite);
+  }
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextColor(briAuto ? kYellow : kWhite, kBlack);
+  screen.drawString(briAuto ? "Auto: on" : "Auto: off", 120, y + h / 2);
+  screen.setTextDatum(TL_DATUM);
 }
 
 // ---- Steps ------------------------------------------------------------------------
@@ -2505,30 +3030,40 @@ Screen appOf(Screen s) {
     case Screen::Notif: return Screen::Notifs;
     case Screen::Camera: return Screen::Cameras;
     case Screen::Queue: return Screen::Music;
+    case Screen::Player: return Screen::Tv;
+    case Screen::Bright: return Screen::Clock;
     default: return s;
   }
 }
 
-// The drawer over the left of the current screen: one row per app (no header: 7 apps
-// fill the screen).
-// The open app has a yellow frame (not color alone: also a bar on its left).
+// The drawer: the whole screen, one 80 px tile per app, so each is easy to hit. The open
+// app is yellow with a thick frame (not color alone).
 void drawDrawer() {
-  screen.fillRect(0, 0, vw::kDrawerW, 240, kBlack);
-  screen.fillRect(vw::kDrawerW, 0, 3, 240, kWhite);
-  screen.setFreeFont(&FreeSansBold12pt7b);
-  screen.setTextDatum(TL_DATUM);
+  screen.fillSprite(kBlack);
+  screen.setTextDatum(MC_DATUM);
   const Screen open = appOf(currentScreen);
+  const int c = vw::kDrawerCell;
   for (size_t i = 0; i < kAppCount; i++) {
-    const int y = vw::kDrawerRowsTop + static_cast<int>(i) * vw::kDrawerRowH;
-    if (kApps[i].screen == open) {
-      for (int k = 0; k < 3; k++) screen.drawRect(k, y + k, vw::kDrawerW - 2 * k, vw::kDrawerRowH - 2 * k, kYellow);
-      screen.fillRect(8, y + 8, 5, vw::kDrawerRowH - 16, kYellow);
-    } else if (i > 0) {
-      screen.drawFastHLine(0, y, vw::kDrawerW, kGrey);
+    const int x = static_cast<int>(i % vw::kDrawerCols) * c, y = static_cast<int>(i / vw::kDrawerCols) * c;
+    const bool here = kApps[i].screen == open;
+    const uint16_t color = here ? kYellow : kWhite;
+    for (int k = 0; k < (here ? 4 : 1); k++) screen.drawRoundRect(x + 2 + k, y + 2 + k, c - 4 - 2 * k, c - 4 - 2 * k, 10, here ? kYellow : kGrey);
+    screen.setTextColor(color, kBlack);
+    // One size for every name (mixed sizes look uneven); a name with a space in two lines.
+    screen.setFreeFont(&FreeSansBold9pt7b);
+    const char* name = kApps[i].name;
+    const char* space = strchr(name, ' ');
+    if (space) {
+      char first[16];
+      const size_t n = static_cast<size_t>(space - name) + 1;
+      strlcpy(first, name, n < sizeof(first) ? n : sizeof(first));
+      screen.drawString(first, x + c / 2, y + c / 2 - 11);
+      screen.drawString(space + 1, x + c / 2, y + c / 2 + 11);
+    } else {
+      screen.drawString(name, x + c / 2, y + c / 2);
     }
-    screen.setTextColor(kApps[i].screen == open ? kYellow : kWhite, kBlack);
-    screen.drawString(kApps[i].name, 20, y + 5);
   }
+  screen.setTextDatum(TL_DATUM);
 }
 
 void render() {
@@ -2545,6 +3080,9 @@ void render() {
     case Screen::Music: renderMusic(); break;
     case Screen::Queue: renderQueue(); break;
     case Screen::Steps: renderSteps(); break;
+    case Screen::Tv: renderTv(); break;
+    case Screen::Bright: renderBright(); break;
+    case Screen::Player: renderPlayer(); break;
     default: renderVenture(); break;
   }
   if (drawerOpen) drawDrawer();
@@ -2733,6 +3271,12 @@ void loadDemo(const char* args) {
       strlcpy(artKey, "demo", sizeof(artKey));
     }
   }
+  // Two Shields: one playing a show, one off.
+  feed("{\"t\":\"players\",\"id\":%u,\"items\":["
+       "{\"eid\":\"media_player.living_room_shield\",\"name\":\"Living room\",\"st\":\"playing\","
+       "\"app\":\"Netflix\",\"title\":\"Chapter 3\",\"sub\":\"House of Cards S1 E3\",\"pos\":1260000,"
+       "\"dur\":3120000,\"vol\":35,\"muted\":false},"
+       "{\"eid\":\"media_player.bedroom_shield\",\"name\":\"Bedroom\",\"st\":\"off\",\"vol\":20,\"muted\":false}]}");
   // Today's steps up to now, for the Steps screen only: not counted, saved or sent.
   if (timeKnown) {
     const int64_t now = nowEpoch();
@@ -2816,6 +3360,9 @@ const char* screenName(Screen s) {
     case Screen::Music: return "music";
     case Screen::Queue: return "queue";
     case Screen::Steps: return "steps";
+    case Screen::Tv: return "tv";
+    case Screen::Player: return "player";
+    case Screen::Bright: return "brightness";
   }
   return "?";
 }
@@ -2855,6 +3402,8 @@ void switchScreen(const char* why) {
     case Screen::Notif: showScreen(notifReturn, why); break;
     case Screen::Camera: showScreen(Screen::Cameras, why); break;
     case Screen::Queue: showScreen(Screen::Music, why); break;
+    case Screen::Player: showScreen(Screen::Tv, why); break;
+    case Screen::Bright: showScreen(Screen::Clock, why); break;
     default: showScreen(Screen::Clock, why); break;
   }
 }
@@ -2871,6 +3420,7 @@ void openApp(Screen app, const char* why) {
   if (app == Screen::Notifs) notifsFirst = 0;
   if (app == Screen::Cameras) camFirst = 0;
   if (app == Screen::Music) musicVolume = false;
+  if (app == Screen::Tv) tvFirst = 0;
   showScreen(app, why);
   if (app == Screen::Cameras) wantStaleThumbs();
 }
@@ -2930,6 +3480,16 @@ void runCameras() {
       return sendSnap(kArtEid, vw::kArtSide, vw::kArtSide, art);
     }
     if (art.state == PicState::Wanted) return sendSnap(kArtEid, vw::kArtSide, vw::kArtSide, art);
+  }
+  if (currentScreen == Screen::Player && playerOpen < playerCount) {
+    const Player& p = players[playerOpen];
+    const bool other = strcmp(tvArtEid, p.eid) != 0 || strcmp(tvArtKey, p.art) != 0;
+    if (!vw::playerIsOff(p.st) && p.art[0] && other && tvArt.state != PicState::Loading) {
+      strlcpy(tvArtEid, p.eid, sizeof(tvArtEid));
+      strlcpy(tvArtKey, p.art, sizeof(tvArtKey));
+      tvArt.has = false;
+      return sendSnap(p.eid, vw::kArtSide, vw::kArtSide, tvArt);
+    }
   }
   if (camCount == 0) return;
   if (currentScreen == Screen::Camera && full.state == PicState::Wanted && fullEid[0]) {
@@ -3040,7 +3600,7 @@ void selectItem(int delta, const char* how) {
 // Long press of the button: lock (screen off, touch and presses ignored) or unlock
 // (screen on, back where it was). The panel sleeps and its backlight (GPIO 15) is off.
 void displayOff() {
-  digitalWrite(TFT_BL, LOW);
+  ledcWrite(kBlChannel, 0);
   tft.writecommand(0x10);  // ST7789 SLPIN
 }
 
@@ -3049,7 +3609,7 @@ void displayOn() {
   delay(120);
   dirty = true;
   render();
-  digitalWrite(TFT_BL, HIGH);
+  applyBacklight();
 }
 
 void endPeek() {
@@ -3102,6 +3662,7 @@ void scrollScreen(int pages) {
       break;
     case Screen::Notifs: notifsFirst = vw::scrollList(notifsFirst, notifCount, kListVisible, pages); break;
     case Screen::Cameras: camFirst = vw::scrollList(camFirst, camCount, vw::kCamVisible, pages); break;
+    case Screen::Tv: tvFirst = vw::scrollList(tvFirst, playerCount, vw::kTvVisible, pages); break;
     case Screen::Queue: queueFirst = vw::scrollList(queueFirst, queueCount, kListVisible, pages); break;
     case Screen::Notif:
       notifLineFirst = vw::scrollList(notifLineFirst, notifLineCount(), kNotifVisible, pages, 2);
@@ -3111,13 +3672,11 @@ void scrollScreen(int pages) {
   dirty = true;
 }
 
-// The drawer is open: tap an app to open it; a tap beside the drawer, on its menu
-// button or a swipe to the left closes it.
+// The drawer is open: tap an app to open it; any swipe closes it.
 void onDrawerGesture(vw::Gesture g, int x, int y) {
-  if (g == vw::Gesture::SwipeLeft) return setDrawer(false, "swipe left");
-  if (g != vw::Gesture::Tap) return;
+  if (g != vw::Gesture::Tap) return setDrawer(false, vw::gestureName(g));
   const int hit = vw::drawerHit(x, y, kAppCount);
-  if (hit == vw::kDrawerClose) return setDrawer(false, "tap");
+  if (hit < 0) return setDrawer(false, "tap");
   if (hit >= 0) openApp(kApps[hit].screen, "drawer");
 }
 
@@ -3141,9 +3700,16 @@ void onGesture(vw::Gesture g, int x, int y, const char* source) {
     const bool next = g == vw::Gesture::SwipeLeft;  // like turning a page
     return openCamera(next ? (camOpen + 1) % camCount : (camOpen + camCount - 1) % camCount);
   }
+  // On a player, sideways swipes go through the players.
+  if (sideways && currentScreen == Screen::Player && playerCount > 1) {
+    const bool next = g == vw::Gesture::SwipeLeft;
+    return openPlayer(next ? (playerOpen + 1) % playerCount : (playerOpen + playerCount - 1) % playerCount,
+                      next ? "swipe left" : "swipe right");
+  }
   if (sideways) return switchScreen(vw::gestureName(g));
   switch (currentScreen) {
     case Screen::Clock:
+      if (g == vw::Gesture::SwipeDown) return showScreen(Screen::Bright, "swipe down");
       if (!tap) return;
       if (vw::inMenuButton(x, y)) return setDrawer(true, "menu");
       if (y >= clockNewTop && notifCount > 0) return openNotif(0, Screen::Clock);
@@ -3211,6 +3777,37 @@ void onGesture(vw::Gesture g, int x, int y, const char* source) {
     }
     case Screen::Steps:
       if (tap && vw::inMenuButton(x, y)) return setDrawer(true, "menu");
+      return;
+    case Screen::Bright:
+      if (g == vw::Gesture::SwipeUp) return switchScreen("swipe up");
+      if (!tap) return;
+      switch (vw::brightnessHit(x, y)) {
+        case vw::BriHit::Back: return switchScreen("back");
+        case vw::BriHit::Down: return changeBrightness(vw::stepScreenBrightness(briPct, false), false, "minus");
+        case vw::BriHit::Up: return changeBrightness(vw::stepScreenBrightness(briPct, true), false, "plus");
+        case vw::BriHit::Auto: return changeBrightness(briPct, !briAuto, "auto");
+        default: return;
+      }
+    case Screen::Tv: {
+      if (!tap) return scrollScreen(g == vw::Gesture::SwipeUp ? 1 : -1);
+      if (vw::inMenuButton(x, y)) return setDrawer(true, "menu");
+      const int i = vw::rowAt(y, kListAreaTop, vw::kTvRowH, tvFirst, vw::kTvVisible, playerCount);
+      if (i >= 0) openPlayer(static_cast<size_t>(i), "tap");
+      return;
+    }
+    case Screen::Player:
+      if (playerCount == 0) return switchScreen("no players");
+      if (g == vw::Gesture::SwipeUp) return openPlayer((playerOpen + 1) % playerCount, "swipe up");
+      if (g == vw::Gesture::SwipeDown) return openPlayer((playerOpen + playerCount - 1) % playerCount, "swipe down");
+      if (!tap) return;
+      switch (vw::tvHeaderHit(x, y)) {
+        case vw::TvHeaderHit::Back: return switchScreen("back");
+        case vw::TvHeaderHit::Power:
+          if (playerOpen < playerCount) sendPlayerCmd(players[playerOpen], "power");
+          return;
+        default: break;
+      }
+      onTvButton(vw::musicButtonAt(x, y));
       return;
     case Screen::Find:
       if (!tap) return;
@@ -3505,6 +4102,7 @@ void setup() {
   TJpgDec.setCallback(jpgBlock);
   Serial.printf("EV screen %d-bit, cameras %s\n", screen.getColorDepth(), camerasOk ? "on" : "off (no PSRAM)");
   setupSteps();
+  setupBrightness();
   render();
   setupBle();
 }
@@ -3519,6 +4117,7 @@ void loop() {
   runDetailTimer();
   runCameras();
   runSteps();
+  runBrightness();
   runVibration();
 
   static uint32_t lastInfo = 0;
@@ -3543,6 +4142,22 @@ void loop() {
     }
     if (mediaErrUntil && static_cast<int32_t>(millis() - mediaErrUntil) >= 0) {
       mediaErrUntil = 0;
+      dirty = true;
+    }
+  }
+  if ((currentScreen == Screen::Tv || currentScreen == Screen::Player) && !screenLocked) {
+    const uint32_t sec = millis() / 1000;
+    if (sec != tvDrawnSecond) {
+      for (size_t i = 0; i < playerCount; i++) {
+        if (strcmp(players[i].st, "playing") == 0 && players[i].dur > 0) dirty = true;  // the time moves on
+      }
+    }
+    if (tvPressed >= 0 && static_cast<int32_t>(millis() - tvPressedUntil) >= 0) {
+      tvPressed = -1;
+      dirty = true;
+    }
+    if (tvErrUntil && static_cast<int32_t>(millis() - tvErrUntil) >= 0) {
+      tvErrUntil = 0;
       dirty = true;
     }
   }

@@ -72,6 +72,7 @@ class HaWebSocketClient(
 
     private val json = Json { ignoreUnknownKeys = true }
     private val nextId = AtomicInteger(1)
+    private val sendLock = Any()
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonObject>>()
 
     private class Subscription(val eventType: String) {
@@ -334,16 +335,22 @@ class HaWebSocketClient(
     /** Sends a raw message with a fresh id and waits for the reply with the same id. */
     private suspend fun send(type: String, payload: JsonObject, timeoutMs: Long): JsonObject {
         val ws = socket ?: throw HaNotConnectedException()
-        val id = nextId.getAndIncrement()
         val reply = CompletableDeferred<JsonObject>()
-        pending[id] = reply
+        var id = 0
         try {
-            val message = buildJsonObject {
-                put("id", id)
-                put("type", type)
-                payload.forEach { (k, v) -> put(k, v) }
+            // Home Assistant refuses an id lower than one it has seen ("id_reuse"): taking the id
+            // and queueing the message must happen together, or two callers can swap places.
+            val queued = synchronized(sendLock) {
+                id = nextId.getAndIncrement()
+                pending[id] = reply
+                val message = buildJsonObject {
+                    put("id", id)
+                    put("type", type)
+                    payload.forEach { (k, v) -> put(k, v) }
+                }
+                ws.send(message.toString())
             }
-            if (!ws.send(message.toString())) throw HaNotConnectedException()
+            if (!queued) throw HaNotConnectedException()
             return withTimeout(timeoutMs) { reply.await() }
         } finally {
             pending.remove(id)

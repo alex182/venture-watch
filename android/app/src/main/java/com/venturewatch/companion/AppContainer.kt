@@ -7,6 +7,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.venturewatch.companion.bridge.BridgeSettings
 import com.venturewatch.companion.bridge.BridgeStatus
 import com.venturewatch.companion.bridge.LastNotification
+import com.venturewatch.companion.brightness.AmbientLight
+import com.venturewatch.companion.brightness.WatchBrightnessSettings
 import com.venturewatch.companion.camera.CameraPictures
 import com.venturewatch.companion.camera.CameraRepository
 import com.venturewatch.companion.camera.CameraSnapshots
@@ -37,6 +39,9 @@ import com.venturewatch.companion.notify.PhoneNotifications
 import com.venturewatch.companion.steps.StepReminders
 import com.venturewatch.companion.steps.StepsSettings
 import com.venturewatch.companion.steps.StepsStore
+import com.venturewatch.companion.tv.TvGroup
+import com.venturewatch.companion.tv.TvPlayers
+import com.venturewatch.companion.tv.TvSettings
 import com.venturewatch.companion.ui.settings.ApiChecker
 import com.venturewatch.companion.watch.WatchManager
 import com.venturewatch.companion.watch.WatchSync
@@ -131,6 +136,27 @@ class AppContainer(context: Context) {
     /** What is playing on the phone, for the watch's Music app (needs notification access). */
     val mediaBridge = MediaBridge(app, appScope, log = { eventLog.log(LogCategory.Watch, it) })
 
+    val tvSettings = TvSettings(app.settingsStore)
+
+    val brightnessSettings = WatchBrightnessSettings(app.settingsStore)
+
+    /** The phone's light sensor, for the watch's automatic brightness. */
+    val ambientLight = AmbientLight(app)
+
+    /** The TV rows the watch shows now, for the picture requests. */
+    private val tvGroupsNow = MutableStateFlow<List<TvGroup>>(emptyList())
+
+    /** TVs (Home Assistant media players) for the watch's TV app. */
+    val tvPlayers = TvPlayers(
+        appScope,
+        haClient,
+        tvSettings.chosen,
+        image = { path ->
+            settingsRepository.token()?.let { haRestClient.image(settingsRepository.current().baseUrl, it, path) }
+        },
+        log = { eventLog.log(LogCategory.Ha, it) }
+    )
+
     val cameraRepository = CameraRepository(appScope, haClient, log = { eventLog.log(LogCategory.Ha, it) })
 
     val haConnectionManager = HaConnectionManager(
@@ -204,6 +230,13 @@ class AppContainer(context: Context) {
         media = mediaBridge,
         stepGoal = stepsSettings.goal,
         steps = stepsStore,
+        players = tvPlayers.players,
+        brightness = brightnessSettings.setting,
+        ambientLux = ambientLight.lux(),
+        onWatchBrightness = { b ->
+            if (b.auto) brightnessSettings.setAuto(true) else brightnessSettings.setManual(b.pct)
+        },
+        playerCommand = { cmd -> tvPlayers.command(cmd.eid, cmd.op, tvPlayers.groups.first()) },
         snapshots = CameraSnapshots(
             appScope,
             cameras = { cameraRepository.cameras.value },
@@ -216,6 +249,8 @@ class AppContainer(context: Context) {
             respond = { req, ok, err -> watchManager.respond(req, ok, err) },
             send = { watchManager.send(it) },
             artwork = mediaBridge::artwork,
+            isPlayer = { eid -> tvGroupsNow.value.any { it.id == eid } },
+            playerArt = { eid -> tvPlayers.artwork(eid, tvGroupsNow.value) },
             log = { eventLog.log(LogCategory.Watch, it) }
         ),
         log = eventLog::log
@@ -260,6 +295,8 @@ class AppContainer(context: Context) {
         lightsRepository.start()
         weatherRepository.start()
         cameraRepository.start()
+        tvPlayers.start()
+        appScope.launch { tvPlayers.groups.collect { tvGroupsNow.value = it } }
         mediaBridge.start()
         stepReminders.start()
         haConnectionManager.start()

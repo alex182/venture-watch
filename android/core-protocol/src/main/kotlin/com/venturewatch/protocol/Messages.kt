@@ -365,6 +365,73 @@ data class Queue(override val id: Int, val items: List<QueueEntry>, val cur: Lon
 @Serializable
 data class QueueEntry(val qid: Long, val title: String, val artist: String? = null)
 
+/**
+ * TVs and other media players in Home Assistant (docs/protocol.md "players"), for the watch's TV
+ * app: sent to watches with the `players` cap after each connect and when any of them changes.
+ * Up to [MAX_ITEMS], in the order the watch shows them.
+ */
+@Serializable
+@SerialName("players")
+data class Players(override val id: Int, val items: List<PlayerInfo>) : WatchMessage() {
+    companion object {
+        const val CAP = "players"
+        const val MAX_ITEMS = 4
+    }
+}
+
+/**
+ * One player. [st] is Home Assistant's state: [ST_PLAYING], [ST_PAUSED], [ST_IDLE], [ST_ON],
+ * [ST_OFF], [ST_STANDBY], [ST_BUFFERING] or [ST_UNAVAILABLE]. [sub] is the artist, or the
+ * series and episode. [pos] and [dur] are in ms as in [Media]; [vol] is absent when unknown.
+ * [art] changes when the picture changes: the watch asks for it with `snap` of [eid].
+ */
+@Serializable
+data class PlayerInfo(
+    val eid: String,
+    val name: String,
+    val st: String,
+    val app: String? = null,
+    val title: String? = null,
+    val sub: String? = null,
+    val pos: Long? = null,
+    val dur: Long? = null,
+    val vol: Int? = null,
+    val muted: Boolean = false,
+    val art: String? = null
+) {
+    companion object {
+        const val ST_PLAYING = "playing"
+        const val ST_PAUSED = "paused"
+        const val ST_IDLE = "idle"
+        const val ST_ON = "on"
+        const val ST_OFF = "off"
+        const val ST_STANDBY = "standby"
+        const val ST_BUFFERING = "buffering"
+        const val ST_UNAVAILABLE = "unavailable"
+    }
+}
+
+/**
+ * Watch → phone: a button for the player [eid] ("player_cmd"): [MediaOp.Toggle], [MediaOp.Next],
+ * [MediaOp.Prev], [MediaOp.VolumeUp], [MediaOp.VolumeDown], [MediaOp.Mute] or [MediaOp.Power].
+ * The phone acks once Home Assistant has done it; the new state follows in `players`.
+ */
+@Serializable
+@SerialName("player_cmd")
+data class PlayerCommand(override val id: Int, val eid: String, val op: MediaOp) : WatchMessage() {
+    companion object {
+        val OPS = setOf(
+            MediaOp.Toggle,
+            MediaOp.Next,
+            MediaOp.Prev,
+            MediaOp.VolumeUp,
+            MediaOp.VolumeDown,
+            MediaOp.Mute,
+            MediaOp.Power
+        )
+    }
+}
+
 @Serializable
 enum class MediaOp {
     @SerialName("toggle")
@@ -392,7 +459,27 @@ enum class MediaOp {
 
     /** Plays the queue entry `qid`. */
     @SerialName("play_item")
-    PlayItem
+    PlayItem,
+
+    /** Players only: turns it on when off or on standby, otherwise off. */
+    @SerialName("power")
+    Power
+}
+
+/**
+ * The watch's screen brightness (docs/protocol.md "brightness"), both ways. Phone → watch
+ * (watches with the `brightness` cap): the level to use now, [pct] 1..100, and whether it
+ * follows the phone's light sensor ([auto]); sent after each connect and when either changes.
+ * Watch → phone: the user changed it on the watch: [auto] false sets [pct] by hand, [auto]
+ * true goes back to the light sensor ([pct] is then what the watch shows now).
+ */
+@Serializable
+@SerialName("brightness")
+data class Brightness(override val id: Int, val pct: Int, val auto: Boolean) : WatchMessage() {
+    companion object {
+        const val CAP = "brightness"
+        val RANGE = 1..100
+    }
 }
 
 @Serializable
@@ -430,6 +517,9 @@ fun WatchMessage.withId(id: Int): WatchMessage = when (this) {
     is Media -> copy(id = id)
     is MediaCommand -> copy(id = id)
     is Queue -> copy(id = id)
+    is Players -> copy(id = id)
+    is Brightness -> copy(id = id)
+    is PlayerCommand -> copy(id = id)
     is WatchSettings -> copy(id = id)
     is StepsDay -> copy(id = id)
     is Ping -> copy(id = id)

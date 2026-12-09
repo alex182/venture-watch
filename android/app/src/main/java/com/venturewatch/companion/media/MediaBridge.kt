@@ -256,6 +256,9 @@ class MediaBridge(
 
             MediaOp.Queue -> Unit
 
+            // TVs only; the codec refuses it in media_cmd.
+            MediaOp.Power -> return false
+
             // Only the session can do this. It is playing or was just playing, so it can start.
             MediaOp.PlayItem -> {
                 val session = c ?: return false

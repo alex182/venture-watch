@@ -70,26 +70,35 @@ class HaRestClient(private val http: OkHttpClient) {
         token: String,
         entityId: String,
         maxBytes: Long = 8_000_000
-    ): ByteArray? = withContext(Dispatchers.IO) {
-        val request = try {
-            Request.Builder()
-                .url(baseUrl.trimEnd('/') + "/api/camera_proxy/" + entityId)
-                .header("Authorization", "Bearer $token")
-                .get()
-                .build()
-        } catch (_: IllegalArgumentException) {
-            return@withContext null
-        }
-        try {
-            http.newCall(request).execute().use { response ->
-                val body = response.body
-                if (response.code != 200 || body.contentLength() > maxBytes) return@use null
-                body.bytes().takeIf { it.isNotEmpty() && it.size <= maxBytes }
+    ): ByteArray? = image(baseUrl, token, "/api/camera_proxy/$entityId", maxBytes)
+
+    /**
+     * A picture Home Assistant serves at [path] (a media player's `entity_picture`, such as
+     * `/api/media_player_proxy/media_player.tv?token=...`), or null. Only paths on Home Assistant
+     * itself: the token is never sent anywhere else.
+     */
+    suspend fun image(baseUrl: String, token: String, path: String, maxBytes: Long = 8_000_000): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (!path.startsWith("/")) return@withContext null
+            val request = try {
+                Request.Builder()
+                    .url(baseUrl.trimEnd('/') + path)
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+            } catch (_: IllegalArgumentException) {
+                return@withContext null
             }
-        } catch (_: IOException) {
-            null
+            try {
+                http.newCall(request).execute().use { response ->
+                    val body = response.body
+                    if (response.code != 200 || body.contentLength() > maxBytes) return@use null
+                    body.bytes().takeIf { it.isNotEmpty() && it.size <= maxBytes }
+                }
+            } catch (_: IOException) {
+                null
+            }
         }
-    }
 
     private fun isApiRunning(body: String): Boolean = try {
         json.parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.content == "API running."

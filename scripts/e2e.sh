@@ -16,6 +16,8 @@ if [ ! -f /.dockerenv ]; then
 fi
 LIGHT=${1:-${E2E_LIGHT:-light.kitchen}}
 FAVORITES=${2:-${E2E_FAVORITES:-light.kitchen,light.bedroom,switch.coffee_maker,lock.front_door}}
+TV_A=media_player.living_room  # demo players in ha-dev (stand-ins for the Shields)
+TV_B=media_player.lounge_room
 SWITCH=switch.coffee_maker
 LOCK=lock.front_door
 in_dev "$LIGHT" "$FAVORITES"
@@ -78,7 +80,8 @@ done
 
 # 3. Configure: HA URL + token file, virtual watch, favorites
 "$S/app-configure.sh" >/dev/null 2>&1 || fail "app configured with the HA URL and token"
-r=$(e2e setup --es transport virtual --es favorites "$FAVORITES" --es weather "${E2E_WEATHER:-weather.dev_weather}")
+r=$(e2e setup --es transport virtual --es favorites "$FAVORITES" --es weather "${E2E_WEATHER:-weather.dev_weather}" \
+  --es tv "$TV_A,$TV_B")
 [[ $r == *"transport=Virtual"* && $r == *"$LIGHT"* ]] || fail "virtual watch and favorites selected ($r)"
 pass "app configured: dev HA, virtual watch, favorites $FAVORITES"
 
@@ -221,6 +224,45 @@ e2e media_session_stop >/dev/null
 wait_until 10 media_has "media=active:false|access:true" || fail "the player stopped: nothing playing ($r)"
 pass "music: song, album art, play/pause, next/previous, queue and a song from it, volume $vol0% -> $vol1% -> $vol0%, mute"
 
+# 12b. TV: two Home Assistant media players (demo stand-ins for the Shields) reach the watch's TV
+#      app with what they play and their pictures; the watch's buttons control each of them.
+ha_call() { python3 "$S/ha_rest.py" POST "/api/services/media_player/$1" "{\"entity_id\": \"$2\"${3:+, $3}}" >/dev/null; }
+for tv in "$TV_A" "$TV_B"; do ha_call turn_on "$tv"; ha_call media_play "$tv"; done
+ha_call volume_set "$TV_A" '"volume_level": 0.5'  # the demo TV (TV_B) has no volume
+ha_call volume_mute "$TV_A" '"is_volume_muted": false'
+ha_call media_previous_track "$TV_B" 2>/dev/null || true  # back to episode 1 if an earlier run moved on
+tv_has() { r=$(e2e dump); for want in "$@"; do [[ $r == *"$want"* ]] || return 1; done; }
+wait_until 15 tv_has "tvs=[$TV_A|Living Room|playing|app:YouTube" ",$TV_B|Lounge room|playing|app:Netflix|title:Chapter 1|sub:House of Cards S1 E1" \
+  || fail "both TVs on the virtual watch, with what they play ($r)"
+e2e watch_snap --es eid "$TV_B" --es size 96x96 >/dev/null
+wait_until 20 tv_has "$TV_B 96x96:" || fail "the picture of what $TV_B plays on the virtual watch ($r)"
+[[ $r =~ $TV_B\ 96x96:[0-9]+:jpeg ]] || fail "the TV picture is a JPEG ($r)"
+e2e watch_tv --es eid "$TV_A" --es cmd toggle >/dev/null
+wait_until 10 tv_has "$TV_A|Living Room|paused" "tv_result=ok" || fail "pause $TV_A from the watch ($r)"
+[ "$(state_of "$TV_A")" = paused ] || fail "$TV_A paused in Home Assistant"
+e2e watch_tv --es eid "$TV_A" --es cmd toggle >/dev/null
+wait_until 10 tv_has "$TV_A|Living Room|playing" || fail "play $TV_A from the watch ($r)"
+e2e watch_tv --es eid "$TV_B" --es cmd next >/dev/null
+wait_until 10 tv_has "title:Chapter 2" || fail "next episode on $TV_B from the watch ($r)"
+e2e watch_tv --es eid "$TV_B" --es cmd prev >/dev/null
+wait_until 10 tv_has "title:Chapter 1" || fail "previous episode on $TV_B from the watch ($r)"
+e2e watch_tv --es eid "$TV_A" --es cmd vol_up >/dev/null
+wait_until 10 tv_has "$TV_A|Living Room|playing|" "|vol:60|" || fail "volume up on $TV_A from the watch ($r)"
+e2e watch_tv --es eid "$TV_A" --es cmd vol_down >/dev/null
+wait_until 10 tv_has "|vol:50|muted:false" || fail "volume down on $TV_A from the watch ($r)"
+e2e watch_tv --es eid "$TV_A" --es cmd mute >/dev/null
+wait_until 10 tv_has "|vol:50|muted:true" || fail "mute $TV_A from the watch ($r)"
+e2e watch_tv --es eid "$TV_A" --es cmd mute >/dev/null
+wait_until 10 tv_has "|vol:50|muted:false" || fail "unmute $TV_A from the watch ($r)"
+e2e watch_tv --es eid "$TV_B" --es cmd power >/dev/null
+wait_until 10 tv_has "$TV_B|Lounge room|off|app:null|title:null" || fail "turn $TV_B off from the watch ($r)"
+e2e watch_tv --es eid "$TV_B" --es cmd power >/dev/null
+wait_until 10 tv_has "$TV_B|Lounge room|playing" || fail "turn $TV_B on from the watch ($r)"
+e2e watch_tv --es eid media_player.walkman --es cmd toggle >/dev/null
+wait_until 10 tv_has "tv_result=unknown_entity" || fail "a player the watch doesn't show is refused ($r)"
+[ "$(state_of media_player.walkman)" = playing ] || fail "media_player.walkman untouched"
+pass "TV: both players with what they play and a picture; play/pause, next/previous, volume, mute, power from the watch"
+
 # 13. Steps: the goal reaches the watch; the watch's steps by hour reach the phone, which keeps
 #     the larger count per hour; a reminder tells the watch how many are left.
 today=$(adb shell date +%F | tr -d '\r')
@@ -236,6 +278,22 @@ r=$(e2e steps_remind_now)
 [[ $r == *"steps reminder: 1,000 steps (Ok)"* ]] || fail "the steps reminder is sent ($r)"
 wait_until 10 media_has "notifications=[1,000 steps" || fail "the steps reminder on the virtual watch ($r)"
 pass "steps: goal to the watch, steps by hour to the phone, reminder \"1,000 steps, 9,000 to go\""
+
+# 13b. Brightness: automatic follows the phone's light (a pretend reading here), by hand from the
+#      app or from the watch, and back to automatic from the watch.
+e2e brightness --es set auto >/dev/null
+e2e ambient_lux --es lux 0 >/dev/null
+wait_until 10 tv_has "brightness=10:auto" || fail "dark around the phone: the watch at 10% ($r)"
+e2e ambient_lux --es lux 1000 >/dev/null
+wait_until 10 tv_has "brightness=100:auto" || fail "daylight around the phone: the watch at 100% ($r)"
+e2e brightness --es set 40 >/dev/null
+wait_until 10 tv_has "brightness=40:manual" || fail "40% by hand from the app ($r)"
+e2e watch_brightness --es set 70 >/dev/null
+wait_until 10 tv_has "brightness=70:manual" || fail "70% by hand from the watch, kept by the phone ($r)"
+e2e watch_brightness --es set auto >/dev/null
+wait_until 10 tv_has "brightness=100:auto" || fail "back to automatic from the watch ($r)"
+e2e ambient_lux --es lux sensor >/dev/null
+pass "brightness: follows the phone's light (10% dark, 100% daylight), by hand from the app and the watch, automatic again"
 
 # 14. Watch screen lock: the double-press wake time from Settings reaches the watch
 r=$(e2e dump); [[ $r == *"wake=10 lock=10 "* ]] || fail "wake and auto-lock (10 s defaults) on the virtual watch ($r)"

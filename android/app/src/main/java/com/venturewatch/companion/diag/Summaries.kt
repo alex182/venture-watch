@@ -2,6 +2,7 @@ package com.venturewatch.companion.diag
 
 import com.venturewatch.ha.HaConnectionState
 import com.venturewatch.protocol.Ack
+import com.venturewatch.protocol.Brightness
 import com.venturewatch.protocol.CameraImage
 import com.venturewatch.protocol.Cameras
 import com.venturewatch.protocol.Command
@@ -14,6 +15,8 @@ import com.venturewatch.protocol.MediaCommand
 import com.venturewatch.protocol.Notify
 import com.venturewatch.protocol.NotifyClear
 import com.venturewatch.protocol.Ping
+import com.venturewatch.protocol.PlayerCommand
+import com.venturewatch.protocol.Players
 import com.venturewatch.protocol.Pong
 import com.venturewatch.protocol.Queue
 import com.venturewatch.protocol.SnapRequest
@@ -52,6 +55,12 @@ object Summaries {
         is MediaCommand -> "media ${m.op.name.lowercase()}${m.qid?.let { " $it" } ?: ""}"
 
         is Queue -> "queue: ${m.items.size} songs"
+
+        is Players -> "TVs: " + m.items.joinToString(", ") { "${it.name} ${it.st}" }.ifEmpty { "none" }
+
+        is Brightness -> "brightness ${m.pct}%${if (m.auto) " (auto)" else ""}"
+
+        is PlayerCommand -> "TV ${m.eid} ${m.op.name.lowercase()}"
 
         is StepsDay -> "steps ${m.date}: ${m.total}"
 

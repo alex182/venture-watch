@@ -205,6 +205,70 @@ class CodecTest {
     }
 
     @Test
+    fun brightnessWireFormat() {
+        assertEquals(
+            """{"t":"brightness","id":1,"pct":60,"auto":true}""",
+            MessageCodec.encode(Brightness(1, 60, auto = true)).decodeToString()
+        )
+        val manual = """{"t":"brightness","id":2,"pct":40,"auto":false}"""
+        assertEquals(DecodeResult.Ok(Brightness(2, 40, auto = false)), MessageCodec.decode(manual.encodeToByteArray()))
+        for (bad in listOf(0, 101)) {
+            val msg = """{"t":"brightness","id":3,"pct":$bad,"auto":false}"""
+            assertEquals(Ack.ERR_BAD_FIELD, (MessageCodec.decode(msg.encodeToByteArray()) as DecodeResult.Error).err)
+        }
+    }
+
+    @Test
+    fun playersWireFormat() {
+        val p = Players(
+            1,
+            listOf(
+                PlayerInfo(
+                    "media_player.shield", "Living room", PlayerInfo.ST_PLAYING, app = "Netflix", title = "Chapter 1",
+                    sub = "House of Cards S1 E1", pos = 61_000, dur = 3_600_000, vol = 40, art = "ab12"
+                ),
+                PlayerInfo("media_player.shield_2", "Bedroom", PlayerInfo.ST_OFF)
+            )
+        )
+        assertEquals(
+            """{"t":"players","id":1,"items":[{"eid":"media_player.shield","name":"Living room","st":"playing",""" +
+                """"app":"Netflix","title":"Chapter 1","sub":"House of Cards S1 E1","pos":61000,"dur":3600000,""" +
+                """"vol":40,"muted":false,"art":"ab12"},""" +
+                """{"eid":"media_player.shield_2","name":"Bedroom","st":"off","muted":false}]}""",
+            MessageCodec.encode(p).decodeToString()
+        )
+        assertEquals(DecodeResult.Ok(p), MessageCodec.decode(MessageCodec.encode(p)))
+        // The most players, with the longest texts, still fit one message.
+        val long = PlayerInfo(
+            "media_player." + "x".repeat(50), "n".repeat(99), "standby", "a".repeat(99), "t".repeat(99),
+            "s".repeat(99), Long.MAX_VALUE / 2, Long.MAX_VALUE / 2, 100, true, "k".repeat(99)
+        )
+        val bytes = MessageCodec.encode(Players(2, List(9) { long }))
+        assertTrue(bytes.size <= Limits.MESSAGE_MAX_BYTES)
+        assertEquals(
+            Players.MAX_ITEMS,
+            ((MessageCodec.decode(bytes) as DecodeResult.Ok).message as Players).items.size
+        )
+        val badVol = """{"t":"players","id":3,"items":[{"eid":"m.a","name":"A","st":"on","vol":101}]}"""
+        assertEquals(Ack.ERR_BAD_FIELD, (MessageCodec.decode(badVol.encodeToByteArray()) as DecodeResult.Error).err)
+
+        assertEquals(
+            """{"t":"player_cmd","id":4,"eid":"media_player.shield","op":"power"}""",
+            MessageCodec.encode(PlayerCommand(4, "media_player.shield", MediaOp.Power)).decodeToString()
+        )
+        val cmd = """{"t":"player_cmd","id":5,"eid":"media_player.shield","op":"vol_up"}"""
+        assertEquals(
+            DecodeResult.Ok(PlayerCommand(5, "media_player.shield", MediaOp.VolumeUp)),
+            MessageCodec.decode(cmd.encodeToByteArray())
+        )
+        // Queue ops are for the phone's own player; power is for players only.
+        val queue = """{"t":"player_cmd","id":6,"eid":"media_player.shield","op":"queue"}"""
+        assertEquals(Ack.ERR_BAD_FIELD, (MessageCodec.decode(queue.encodeToByteArray()) as DecodeResult.Error).err)
+        val power = """{"t":"media_cmd","id":7,"op":"power"}"""
+        assertEquals(Ack.ERR_BAD_FIELD, (MessageCodec.decode(power.encodeToByteArray()) as DecodeResult.Error).err)
+    }
+
+    @Test
     fun cameraMessages() {
         assertEquals(
             """{"t":"cameras","id":1,"items":[{"eid":"camera.front_door","name":"Front door"}]}""",

@@ -26,3 +26,8 @@ input_button: !include helpers/input_button.yaml
 template: !include template.yaml
 script: !include scripts.yaml
 automation: !include automations.yaml
+
+# Demo media players (Living Room, Bedroom, Walkman, Kitchen, Lounge room, ...): stand-ins
+# for the TVs the watch's TV app controls (scripts/e2e.sh).
+media_player:
+  - platform: demo

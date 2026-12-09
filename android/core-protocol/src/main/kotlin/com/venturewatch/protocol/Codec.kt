@@ -102,7 +102,11 @@ object MessageCodec {
             else -> null
         }
 
-        is MediaCommand -> if (msg.op == MediaOp.PlayItem && msg.qid == null) "play_item needs qid" else null
+        is MediaCommand -> when {
+            msg.op == MediaOp.PlayItem && msg.qid == null -> "play_item needs qid"
+            msg.op == MediaOp.Power -> "power is for players"
+            else -> null
+        }
 
         is StepsDay -> when {
             !DATE.matches(msg.date) -> "date is not YYYY-MM-DD"
@@ -111,6 +115,17 @@ object MessageCodec {
             msg.total != msg.hours.sum() -> "total is not the sum of hours"
             else -> null
         }
+
+        is Players -> when {
+            msg.items.size > Players.MAX_ITEMS -> "too many players"
+            msg.items.any { it.vol != null && it.vol !in 0..100 } -> "vol out of range"
+            msg.items.any { (it.pos ?: 0) < 0 || (it.dur ?: 0) < 0 } -> "pos out of range"
+            else -> null
+        }
+
+        is Brightness -> if (msg.pct !in Brightness.RANGE) "pct out of range" else null
+
+        is PlayerCommand -> if (msg.op !in PlayerCommand.OPS) "not a player op" else null
 
         is Queue -> if (msg.items.size > Queue.MAX_ITEMS) "too many items" else null
 
@@ -128,7 +143,7 @@ object MessageCodec {
     private val KNOWN_TYPES = setOf(
         "hello", "notify", "notify_clear", "entities", "state", "cmd", "ack",
         "time", "weather", "hourly", "settings", "cameras", "snap", "img", "find", "media", "media_cmd", "queue",
-        "steps",
+        "steps", "players", "player_cmd", "brightness",
         "ping", "pong"
     )
 }
