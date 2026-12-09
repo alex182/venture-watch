@@ -209,6 +209,7 @@ int64_t lastSyncEpoch = -1;  // when the phone was last connected (for "possibly
 
 bool dirty = true;
 int lastDrawnMinute = -1;
+int lastDrawnBattery = -2;  // the battery percent on screen (-1: none shown)
 
 // Two screens: a big clock (the default) and the Venture screen with the newest
 // notification and the first light. A double press of the side button switches.
@@ -283,6 +284,24 @@ int batteryPercent() {
   if (!axpOk || !axp.isBatteryConnect()) return -1;
   int pct = axp.getBattPercentage();
   return (pct < 0 || pct > 100) ? -1 : pct;
+}
+
+// Draws the battery as "87%" in the top-right corner (bold 12 pt, yellow at 20% or
+// less; the number says it, color is only a hint) and returns its width in pixels,
+// 0 if there is no battery reading.
+int drawBattery() {
+  const int pct = batteryPercent();
+  lastDrawnBattery = pct;
+  if (pct < 0) return 0;
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d%%", pct);
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextSize(1);
+  screen.setTextColor(pct <= 20 ? kYellow : kWhite, kBlack);
+  screen.setTextDatum(TR_DATUM);
+  screen.drawString(buf, 236, 4);
+  screen.setTextDatum(TL_DATUM);
+  return screen.textWidth(buf);
 }
 
 void updateInfo() {
@@ -776,11 +795,14 @@ void renderVenture() {
     strlcpy(buf, "--:--", sizeof(buf));
   }
   screen.drawString(buf, 4, 4);
+  const int timeW = screen.textWidth(buf);
+  const int batW = drawBattery();  // top right
   if (notifCount > 1) {
+    // Between the time and the battery.
     snprintf(buf, sizeof(buf), "%u new", static_cast<unsigned>(notifCount));
-    screen.setTextDatum(TR_DATUM);
-    screen.drawString(buf, 236, 4);
-    screen.setTextDatum(TL_DATUM);
+    screen.setTextColor(kYellow, kBlack);
+    const int x = 4 + timeW + 12;
+    if (x + screen.textWidth(buf) <= 236 - batW - 8) screen.drawString(buf, x, 4);
   }
 
   // 2. Newest notification: its title on one line.
@@ -788,6 +810,7 @@ void renderVenture() {
     screen.setTextColor(kYellow, kBlack);
     drawWrapped(notifs[0].title[0] ? notifs[0].title : notifs[0].body, 4, 31, 232, 26, 1);
   } else {
+    screen.setTextColor(kWhite, kBlack);
     drawWrapped("No notifications", 4, 31, 232, 26, 1);
   }
   screen.drawFastHLine(0, kListTop - 2, 240, kGrey);
@@ -881,18 +904,21 @@ void renderClock() {
     strlcpy(buf, "--:--", sizeof(buf));
   }
   const bool weather = weatherKnown;
+  drawBattery();  // top right; the time below starts under it
 
   // The bold sans at double size (about 68 px tall, thick strokes). The thin
   // 7-segment font is only a fallback if it ever doesn't fit.
   screen.setTextColor(kWhite, kBlack);
   screen.setTextDatum(MC_DATUM);
-  screen.setFreeFont(&FreeSansBold24pt7b);
+  // With weather below, the 18 pt face (about 50 px tall at double size) leaves room
+  // for the battery above and the date below.
+  screen.setFreeFont(weather ? &FreeSansBold18pt7b : &FreeSansBold24pt7b);
   screen.setTextSize(2);
   if (screen.textWidth(buf) > 236) {
     screen.setTextSize(1);
     screen.setTextFont(7);
   }
-  screen.drawString(buf, 120, weather ? 44 : 58);
+  screen.drawString(buf, 120, weather ? 52 : 72);
   screen.setTextSize(1);
 
   screen.setTextDatum(TC_DATUM);
@@ -905,7 +931,7 @@ void renderClock() {
     struct tm tm;
     gmtime_r(&t, &tm);
     snprintf(buf, sizeof(buf), "%s %d %s", kDays[tm.tm_wday], tm.tm_mday, kMonths[tm.tm_mon]);
-    screen.drawString(buf, 120, weather ? 84 : 112);
+    screen.drawString(buf, 120, weather ? 86 : 120);
   }
   screen.setTextDatum(TL_DATUM);
 
@@ -994,9 +1020,10 @@ void renderLight() {
 
   // Header: a back arrow and the name.
   screen.fillTriangle(6, 22, 20, 10, 20, 34, kWhite);
+  const int batW = drawBattery();  // top right
   screen.setFreeFont(&FreeSansBold12pt7b);
   screen.setTextColor(kWhite, kBlack);
-  drawWrapped(e->name, 30, 10, 206, 26, 1);
+  drawWrapped(e->name, 30, 10, 206 - (batW ? batW + 8 : 0), 26, 1);
   screen.drawFastHLine(0, vw::kDetailHeaderH, 240, kGrey);
 
   // Brightness: "40%" (yellow while waiting to send), - and + boxes.
@@ -1663,6 +1690,7 @@ void loop() {
   if (millis() - lastInfo > 30000) {
     lastInfo = millis();
     updateInfo();
+    if (batteryPercent() != lastDrawnBattery) dirty = true;  // redraw the corner
   }
   if (timeKnown) {
     const int minute = static_cast<int>((nowEpoch() / 60) % 60);
