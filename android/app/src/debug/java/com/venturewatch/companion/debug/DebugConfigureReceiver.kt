@@ -7,6 +7,8 @@ import android.util.Log
 import com.venturewatch.companion.VentureApplication
 import com.venturewatch.companion.bridge.BridgeService
 import com.venturewatch.companion.data.TransportKind
+import com.venturewatch.protocol.MediaOp
+import com.venturewatch.protocol.MessageCodec
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +68,9 @@ class DebugConfigureReceiver : BroadcastReceiver() {
      * - `start_bridge`: starts BridgeService (the app must be on screen, as when the user does it)
      * - `connect_watch`: connects the selected watch
      * - `watch_toggle`: `--es eid light.x`, pressed on the virtual watch
+     * - `watch_snap`: `--es eid camera.x --es size 112x63`, a picture asked for by the virtual watch
+     * - `watch_find`: `--es on true|false`, the virtual watch's Find phone button
+     * - `phone_find_stop`: Stop on the phone (as in the app or the notification)
      * - `dump`: logs what the virtual watch has received
      * Each logs one `VentureE2E` line starting with `op=<op> seq=<seq>` (`--es seq`, echoed back). No secrets are involved or logged.
      */
@@ -113,9 +118,68 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                         "pressed $eid"
                     }
 
+                    "watch_find" -> {
+                        val on = intent.getStringExtra("on") == "true"
+                        container.virtualWatch.watch.findPhone(on)
+                        "find phone $on"
+                    }
+
+                    "media_session_start" -> {
+                        DebugMediaSession.start(context.applicationContext)
+                        "pretend player started"
+                    }
+
+                    "media_session_stop" -> {
+                        DebugMediaSession.stop()
+                        "pretend player stopped"
+                    }
+
+                    "watch_media" -> {
+                        val name = intent.getStringExtra("cmd") ?: error("cmd missing")
+                        // The wire names: toggle, next, prev, vol_up, vol_down, mute.
+                        val op = MessageCodec.json.decodeFromString(MediaOp.serializer(), "\"$name\"")
+                        container.virtualWatch.watch.mediaCommand(op, intent.getStringExtra("qid")?.toLong())
+                        "media $op"
+                    }
+
+                    "watch_steps" -> {
+                        val date = intent.getStringExtra("date") ?: java.time.LocalDate.now().toString()
+                        val hours = (intent.getStringExtra("hours") ?: error("hours missing")).split(',').map {
+                            it.toInt()
+                        }
+                        container.virtualWatch.watch.sendSteps(date, hours)
+                        "steps $date: ${hours.sum()}"
+                    }
+
+                    "steps_remind_now" -> container.stepReminders.remindNow()
+
+                    "phone_find_stop" -> {
+                        container.phoneFinder.stop("app")
+                        "stopped on the phone"
+                    }
+
+                    "watch_snap" -> {
+                        val eid = intent.getStringExtra("eid") ?: error("eid missing")
+                        val (w, h) = (intent.getStringExtra("size") ?: "112x63").split('x').map { it.toInt() }
+                        container.virtualWatch.watch.requestPicture(eid, w, h)
+                        "asked for $eid ${w}x$h"
+                    }
+
                     "dump" -> {
                         val w = container.virtualWatch.watch.state.value
                         val link = container.watchManager.state.value::class.simpleName
+                        val media = w.media?.let { m ->
+                            listOf(
+                                "active:${m.active}", "access:${m.access}", "title:${m.title}",
+                                "artist:${m.artist}", "playing:${m.playing}", "pos:${m.pos}", "dur:${m.dur}",
+                                "vol:${m.vol}", "muted:${m.muted}", "art:${m.art}"
+                            ).joinToString("|")
+                        }
+                        val playerOps = DebugMediaSession.ops.joinToString(",")
+                        val phoneSteps = container.stepsStore.days.value.entries.sortedBy { it.key }
+                            .joinToString(",") { "${it.key}:${it.value.sum()}" }
+                        val queueItems = w.queue?.items?.joinToString(",") { "${it.qid}:${it.title}" }
+                        val queue = w.queue?.let { "$queueItems|cur:${it.cur}" }
                         "ha=${container.haClient.state.value} link=$link " +
                             "bridge=${container.bridgeStatus.running.value} " +
                             "notifications=${w.notifications.map { it.title }} " +
@@ -125,7 +189,16 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                                 "${x.temp}${x.unit}|${x.cond}|${x.days.joinToString(",") {
                                     "${it.d}:${it.cond}:${it.hi}/${it.lo}"
                                 }}"
-                            }}"
+                            }} days=${w.weather?.days?.size ?: 0} " +
+                            "hours=${w.hourly.toSortedMap().values.joinToString(",") { it.size.toString() }} " +
+                            "cameras=${w.cameras.map { it.eid }} " +
+                            "pictures=${w.pictures.map { (k, v) ->
+                                "$k:${v.size}:${if (v.size > 1 && v[0] == 0xFF.toByte() && v[1] == 0xD8.toByte()) "jpeg" else "?"}"
+                            }} " +
+                            "picture_error=${w.pictureError} " +
+                            "phone_ringing=${container.phoneFinder.ringing.value} " +
+                            "watch_says_ringing=${w.phoneRinging} media=$media player=${DebugMediaSession.summary} " +
+                            "player_ops=$playerOps queue=$queue step_goal=${w.stepGoal} phone_steps=$phoneSteps media_access=${container.mediaBridge.access.value}"
                     }
 
                     else -> "unknown op"

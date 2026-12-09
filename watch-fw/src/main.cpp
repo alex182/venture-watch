@@ -1,6 +1,7 @@
 // Venture Watch minimal firmware stub (T15): a NimBLE GATT server that speaks
 // protocol v1 (docs/protocol.md) on the LilyGO T-Watch 2020 V3. A test stub,
-// not the Phase 2 firmware: two screens, the side button, touch and a serial console.
+// not the Phase 2 firmware: a few screens and an app drawer, the side button, touch
+// and a serial console.
 //
 // Serial (115200 baud): every reassembled message is logged as "RX <json>" and
 // every sent one as "TX <json>". Commands, each followed by Enter:
@@ -9,13 +10,17 @@
 //   i  print status        h  help
 //   u/v  swipe up/down      p  tap the selected item   w  swipe sideways
 #include <Arduino.h>
+#include <AccelerometerDrv.hpp>
 #include <ArduinoJson.h>
 #include <NimBLEDevice.h>
+#include <Preferences.h>
 #include <TFT_eSPI.h>
+#include <TJpg_Decoder.h>
 #include <Wire.h>
 #include <axp20x.h>
 #include <esp_system.h>
 
+#include "demo_jpeg.h"
 #include "proto.h"
 
 namespace {
@@ -136,6 +141,8 @@ Pending pending[4];
 // Venture screen: a two-line header (time, newest notification), then a list
 // of kListRows controls, kRowH px each. A tap on a row toggles that control.
 constexpr int kListTop = 60;
+constexpr int kVentureHeaderH = 30;  // the time row; the menu button is at its left
+constexpr int kVentureTimeX = 42;
 constexpr int kRowH = 60;
 constexpr size_t kListRows = 3;
 
@@ -178,6 +185,7 @@ char cmdErr[24] = "";
 uint32_t lastCmdAt = 0;
 
 struct Notif {
+  uint32_t seq;  // arrival number on this watch, so a screen can follow one notification
   char title[130];
   char body[650];
   char tag[40];
@@ -186,20 +194,32 @@ struct Notif {
 };
 Notif notifs[kMaxNotifs];  // [0] is the newest
 size_t notifCount = 0;
+uint32_t nextNotifSeq = 1;
 
 // Weather for the clock screen (docs/protocol.md "weather"); cleared by an empty cond.
 constexpr int kNoTemp = -999;
-constexpr size_t kMaxWeatherDays = 3;
+constexpr size_t kMaxWeatherDays = 7;
+constexpr size_t kMaxHours = 24;
 struct WeatherDay {
   char d[8];
   char cond[16];
   int hi, lo;
+  int pop;  // chance of rain or snow, %; -1 when not sent
 };
 bool weatherKnown = false;
 char weatherCond[16] = "";
 int weatherTemp = kNoTemp;
 WeatherDay weatherDays[kMaxWeatherDays];
 size_t weatherDayCount = 0;
+// Hourly forecast per day of weatherDays (docs/protocol.md "hourly").
+struct WeatherHour {
+  int8_t h;
+  int8_t pop;  // -1 when not sent
+  int16_t temp;
+  char cond[16];
+};
+WeatherHour weatherHours[kMaxWeatherDays][kMaxHours];
+uint8_t weatherHourCount[kMaxWeatherDays] = {};
 
 bool timeKnown = false;
 int64_t epochAtSet = 0;
@@ -211,9 +231,157 @@ bool dirty = true;
 int lastDrawnMinute = -1;
 int lastDrawnBattery = -2;  // the battery percent on screen (-1: none shown)
 
-// Two screens: a big clock (the default) and the Venture screen with the newest
-// notification and the first light. A double press of the side button switches.
-enum class Screen { Clock, Venture, Light };
+// Apps in the drawer: the clock (the default), the Venture screen (newest notification
+// and the controls), the 7-day weather and the notification list. Each app's screens
+// have a menu button top left; the screens they open (a light, a day's hours, one
+// notification) have a back arrow instead.
+enum class Screen { Clock, Venture, Light, Weather, Hours, Notifs, Notif, Cameras, Camera, Find, Music, Queue, Steps };
+bool drawerOpen = false;
+struct App {
+  const char* name;
+  Screen screen;
+};
+const App kApps[] = {
+    {"Clock", Screen::Clock},     {"Controls", Screen::Venture}, {"Weather", Screen::Weather},
+    {"Steps", Screen::Steps},     {"Music", Screen::Music},      {"Cameras", Screen::Cameras},
+    {"Alerts", Screen::Notifs},   {"Find phone", Screen::Find},
+};
+constexpr size_t kAppCount = sizeof(kApps) / sizeof(kApps[0]);
+
+// Lists below a header: rows of kListRowH px from kListAreaTop, kListVisible at once.
+constexpr int kListAreaTop = vw::kHeaderH + 2;
+constexpr int kListRowH = 48;
+constexpr size_t kListVisible = 4;
+size_t weatherFirst = 0;  // first day shown on the Weather screen
+size_t hoursDay = 0;      // the day on the Hours screen
+size_t hoursFirst = 0;
+size_t notifsFirst = 0;
+// Notification screen: which one (by seq), the first text line shown, and where back goes.
+constexpr int kNotifLineH = 26;
+constexpr size_t kNotifVisible = 7;
+uint32_t notifOpenSeq = 0;
+
+// Find phone (docs/protocol.md "find"): what the phone said last, and a request in flight.
+enum class FindUi : uint8_t { Idle, Asking, Stopping, Ringing, Failed };
+FindUi findUi = FindUi::Idle;
+uint16_t findId = 0;
+bool findAsked = false;  // findId is waiting for its ack
+char findErr[24] = "";
+
+// Cameras (docs/protocol.md "cameras", "snap", "img"). Pictures are RGB565 in PSRAM:
+// a small one per camera for the list, and one full-screen picture. The watch asks
+// for one picture at a time (snap) and the phone sends it as base64 JPEG parts.
+constexpr size_t kMaxCameras = 12;
+constexpr size_t kJpgMax = 24 * 2250;          // 24 parts of 3000 base64 characters
+constexpr uint32_t kSnapTimeoutMs = 20000;     // no picture by then: "Failed"
+constexpr int64_t kThumbStaleS = 5 * 60;        // the list fetches older pictures again
+enum class PicState : uint8_t { Idle, Wanted, Loading, Failed, NoPhone };
+struct Picture {
+  uint16_t* px = nullptr;  // w x h RGB565, allocated with the first picture
+  bool has = false;
+  int64_t ts = 0;          // when the phone fetched it
+  PicState state = PicState::Idle;
+};
+struct Camera {
+  char eid[64];
+  char name[24];
+  Picture thumb;
+};
+bool camerasOk = false;  // PSRAM for the pictures was found
+Camera cams[kMaxCameras];
+size_t camCount = 0;
+size_t camFirst = 0;  // first row on the Cameras screen
+size_t camOpen = 0;   // the camera on the full screen
+Picture full;
+char fullEid[64] = "";
+// The request in flight: its id (for a refusing ack), camera and size.
+bool snapBusy = false;
+uint16_t snapId = 0;
+uint32_t snapAt = 0;
+char snapEid[64] = "";
+int snapW = 0, snapH = 0;  // the size asked for: list, full screen or album art
+// The picture being received.
+uint8_t* jpg = nullptr;
+size_t jpgLen = 0;
+char rxEid[64] = "";
+int rxW = 0, rxH = 0, rxParts = 0, rxNext = 0;
+int64_t rxTs = 0;
+uint16_t* decodeTo = nullptr;  // TJpgDec writes blocks here (decodeW x decodeH)
+int decodeW = 0, decodeH = 0;
+// Music (docs/protocol.md "media"): what plays on the phone, as it said last. The
+// position moves on by itself while playing (pos at posAt, watch millis).
+struct MediaNow {
+  bool known = false;  // a "media" since the link came up
+  bool active = false;
+  bool access = true;
+  bool playing = false;
+  bool muted = false;
+  int vol = 0;
+  int64_t pos = -1, dur = -1;
+  uint32_t posAt = 0;
+  char title[64] = "";
+  char artist[44] = "";
+  char app[24] = "";
+  char art[20] = "";  // the phone's key of the album art; "" without art
+};
+MediaNow media;
+const char* const kArtEid = "media";
+Picture art;           // 96x96, asked for as a picture of kArtEid
+char artKey[20] = "";  // the key of the art in `art` (or being fetched)
+bool musicVolume = false;  // the bottom row shows volume buttons
+int musicPressed = -1;     // a button drawn pressed until musicPressedUntil
+uint32_t musicPressedUntil = 0;
+uint16_t mediaCmdId = 0;
+bool mediaAsked = false;
+char mediaOp[12] = "";  // the button waiting for its ack
+char mediaErr[24] = "";  // shown for a moment after a button that was not done
+uint32_t mediaErrUntil = 0;
+uint32_t musicDrawnSecond = 0;
+// The queue (docs/protocol.md "queue"): asked for each time the Queue screen opens.
+constexpr size_t kMaxQueue = 20;
+struct QueueItem {
+  int64_t qid;
+  char title[44];
+  char artist[32];
+};
+QueueItem queueItems[kMaxQueue];
+size_t queueCount = 0;
+int64_t queueCur = -1;  // the song playing now; -1: not in the list
+size_t queueFirst = 0;
+enum class QueueUi : uint8_t { Idle, Loading, Ready, Failed };
+QueueUi queueUi = QueueUi::Idle;
+char queueErr[24] = "";
+
+// Steps (docs/protocol.md "steps"): the BMA423's step counter, read every second, added
+// up per local hour for the last 7 days and kept in flash. Each day goes to the phone
+// when it changes (today at most once a minute) and all of them after each connect.
+SensorBMA423 bma;
+Preferences stepPrefs;
+bool stepsOk = false;
+uint32_t stepCounterLast = 0;
+uint32_t stepsUnplaced = 0;  // counted before the phone said what time it is
+vw::StepDay stepDays[vw::kStepDays];
+size_t stepDayCount = 0;
+uint32_t stepGoal = 10000;
+bool stepsChanged = false;    // not saved to flash yet
+uint32_t stepsSavedAt = 0;
+int stepsSavedHour = -1;
+struct StepSent {
+  int32_t day;
+  int32_t total;  // -1: not sent since the link came up
+};
+StepSent stepSent[vw::kStepDays];
+bool stepsAsked = false;
+uint16_t stepsAskId = 0;
+int32_t stepsAskDay = 0;
+int32_t stepsAskTotal = 0;
+uint32_t stepsSentAt = 0;
+uint32_t stepsRetryAt = 0;
+bool stepsUnsupported = false;  // the phone's app doesn't know "steps"
+vw::StepDay demoSteps;          // serial D: what the Steps screen shows instead (until restart)
+bool demoStepsOn = false;
+size_t notifLineFirst = 0;
+Screen notifReturn = Screen::Notifs;
 
 // Light detail screen (a long press on a light): the light and what is waiting to be
 // sent. Brightness taps only change the target; it is sent kBriSendDelayMs after
@@ -226,6 +394,8 @@ const char* detailColor = nullptr;  // a color waiting for the 300 ms command ga
 bool touchLongFired = false;
 Screen currentScreen = Screen::Clock;
 bool unseenNotification = false;  // arrived since the Venture screen was last shown
+int clockNewTop = 240;            // where the clock's "New: ..." line starts (240: not shown)
+constexpr int kClockWeatherTop = 120;  // the clock's weather area starts here
 
 // Side button: a press waits kDoublePressMs for a second one. Two presses switch
 // screens; a single press toggles the selected item (a locked lock asks first);
@@ -244,6 +414,21 @@ void onTouchLongPress(int x, int y, const char* source);
 void renderVenture();
 void onGesture(vw::Gesture g, int x, int y, const char* source);
 int touchReg(uint8_t reg);
+void drawMenuIcon();
+void setDrawer(bool open, const char* why);
+void onSnapFailed(const char* why);
+void showMediaError(const char* err);
+void openQueue(const char* why);
+void playQueueItem(size_t i);
+void renderQueue();
+void onStepsAck(bool ok, const char* err);
+uint32_t stepsToday();
+void runSteps();
+void setupSteps();
+void renderSteps();
+void showScreen(Screen to, const char* why);
+void onMusicButton(int b);
+void wantStaleThumbs();
 
 // Touch: polled every kTouchPollMs; a gesture is classified when the finger lifts.
 constexpr uint32_t kTouchPollMs = 15;
@@ -393,7 +578,12 @@ void sendHello() {
   caps.add("locks");
   caps.add("vibrate");
   caps.add("weather");
+  caps.add("hourly");
   caps.add("settings");
+  if (camerasOk) caps.add("cameras");
+  caps.add("find");
+  caps.add("media");
+  if (stepsOk) caps.add("steps");
   sendTracked(doc, false);
 }
 
@@ -453,6 +643,17 @@ void runRetries() {
       sendJson(p.json);
     } else {
       Serial.printf("EV id %u failed: no ack\n", p.id);
+      if (findAsked && p.id == findId) {
+        findAsked = false;
+        findUi = FindUi::Failed;
+        strlcpy(findErr, "no answer", sizeof(findErr));
+        dirty = true;
+      }
+      if (mediaAsked && p.id == mediaCmdId) {
+        mediaAsked = false;
+        showMediaError("no answer");
+      }
+      if (stepsAsked && p.id == stepsAskId) onStepsAck(false, "no answer");
       if (p.isCmd) {
         cmdUi = CmdUi::NotSent;
         strlcpy(cmdErr, "no answer", sizeof(cmdErr));
@@ -483,11 +684,175 @@ void removeNotifsWithTag(const char* tag) {
   notifCount = w;
 }
 
+// ---- Cameras ------------------------------------------------------------------
+
+Camera* findCamera(const char* eid) {
+  for (size_t i = 0; i < camCount; i++) {
+    if (strcmp(cams[i].eid, eid) == 0) return &cams[i];
+  }
+  return nullptr;
+}
+
+// Where a picture of eid at w x h goes: a camera's list picture, the full screen, the
+// album art, or nowhere.
+Picture* pictureFor(const char* eid, int w, int h) {
+  if (strcmp(eid, kArtEid) == 0) return w == vw::kArtSide && h == vw::kArtSide ? &art : nullptr;
+  if (w == vw::kThumbW && h == vw::kThumbH) {
+    Camera* c = findCamera(eid);
+    return c ? &c->thumb : nullptr;
+  }
+  if (w == vw::kFullSide && h == vw::kFullSide && strcmp(eid, fullEid) == 0) return &full;
+  return nullptr;
+}
+
+void endSnap(const char* eid, int w, int h) {
+  if (!snapBusy || strcmp(eid, snapEid) != 0 || w != snapW || h != snapH) return;
+  snapBusy = false;
+}
+
+void onSnapFailed(const char* why) {
+  Picture* p = pictureFor(snapEid, snapW, snapH);
+  if (p) p->state = PicState::Failed;
+  Serial.printf("EV picture of %s failed: %s\n", snapEid, why);
+  snapBusy = false;
+  dirty = true;
+}
+
+// TJpgDec hands over the decoded picture in blocks of RGB565.
+bool jpgBlock(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* data) {
+  if (!decodeTo) return false;
+  for (int r = 0; r < h; r++) {
+    const int ty = y + r;
+    if (ty < 0 || ty >= decodeH) continue;
+    for (int c = 0; c < w; c++) {
+      const int tx = x + c;
+      if (tx >= 0 && tx < decodeW) decodeTo[ty * decodeW + tx] = data[r * w + c];
+    }
+  }
+  return true;
+}
+
+void finishPicture() {
+  const uint32_t started = millis();
+  endSnap(rxEid, rxW, rxH);
+  Picture* p = pictureFor(rxEid, rxW, rxH);
+  if (!p) {
+    Serial.printf("EV picture of %s %dx%d: not wanted any more\n", rxEid, rxW, rxH);
+    return;
+  }
+  if (!p->px) p->px = static_cast<uint16_t*>(ps_malloc(static_cast<size_t>(rxW) * rxH * 2));
+  if (!p->px) {
+    p->state = PicState::Failed;
+    return;
+  }
+  decodeTo = p->px;
+  decodeW = rxW;
+  decodeH = rxH;
+  const JRESULT r = TJpgDec.drawJpg(0, 0, jpg, jpgLen);
+  decodeTo = nullptr;
+  if (r != JDR_OK) {
+    Serial.printf("EV picture of %s: JPEG error %d\n", rxEid, static_cast<int>(r));
+    p->state = PicState::Failed;
+  } else {
+    p->has = true;
+    p->ts = rxTs;
+    p->state = PicState::Idle;
+    Serial.printf("EV picture of %s %dx%d: %u bytes, decoded in %u ms\n", rxEid, rxW, rxH,
+                  static_cast<unsigned>(jpgLen), static_cast<unsigned>(millis() - started));
+  }
+  dirty = true;
+}
+
+const char* applyImage(JsonDocument& doc) {
+  if (!doc["eid"].is<const char*>() || !doc["w"].is<int>() || !doc["h"].is<int>() || !doc["parts"].is<int>()) {
+    return kErrBadField;
+  }
+  const char* eid = doc["eid"];
+  const int w = doc["w"], h = doc["h"], parts = doc["parts"];
+  const int part = doc["part"] | 0;
+  if (w < 16 || w > 240 || h < 16 || h > 240 || parts < 0 || parts > 24) return kErrBadField;
+  if (parts == 0) {  // the phone has no picture
+    Picture* p = pictureFor(eid, w, h);
+    if (p) p->state = PicState::Failed;
+    Serial.printf("EV no picture of %s: %s\n", eid, doc["err"] | "failed");
+    endSnap(eid, w, h);
+    dirty = true;
+    return nullptr;
+  }
+  if (!doc["data"].is<const char*>() || part < 0 || part >= parts || !jpg) return kErrBadField;
+  if (part == 0) {
+    strlcpy(rxEid, eid, sizeof(rxEid));
+    rxW = w;
+    rxH = h;
+    rxParts = parts;
+    rxNext = 0;
+    rxTs = doc["ts"] | 0;
+    jpgLen = 0;
+  } else if (strcmp(rxEid, eid) != 0 || rxW != w || rxH != h || rxParts != parts || part != rxNext) {
+    rxParts = 0;  // out of order: drop this picture
+    return kErrBadField;
+  }
+  const char* data = doc["data"];
+  const long n = vw::base64Decode(data, strlen(data), jpg + jpgLen, kJpgMax - jpgLen);
+  if (n < 0) {
+    rxParts = 0;
+    return kErrBadField;
+  }
+  jpgLen += static_cast<size_t>(n);
+  rxNext++;
+  if (rxNext == rxParts) finishPicture();
+  return nullptr;
+}
+
+// The full list from the phone; pictures stay with cameras that are still in it.
+const char* applyCameras(JsonDocument& doc) {
+  JsonArray items = doc["items"];
+  if (items.isNull() || items.size() > kMaxCameras) return kErrBadField;
+  for (JsonObject item : items) {
+    if (!item["eid"].is<const char*>() || !item["name"].is<const char*>()) return kErrBadField;
+  }
+  static Camera next[kMaxCameras];
+  bool kept[kMaxCameras] = {};
+  size_t n = 0;
+  for (JsonObject item : items) {
+    Camera& c = next[n++];
+    strlcpy(c.eid, item["eid"], sizeof(c.eid));
+    toAscii(item["name"], c.name, sizeof(c.name));
+    c.thumb = Picture();
+    for (size_t j = 0; j < camCount; j++) {
+      if (!kept[j] && strcmp(cams[j].eid, c.eid) == 0) {
+        c.thumb = cams[j].thumb;
+        kept[j] = true;
+        break;
+      }
+    }
+  }
+  for (size_t j = 0; j < camCount; j++) {
+    if (!kept[j] && cams[j].thumb.px) free(cams[j].thumb.px);
+  }
+  for (size_t i = 0; i < n; i++) cams[i] = next[i];
+  camCount = n;
+  Serial.printf("EV cameras: %u\n", static_cast<unsigned>(camCount));
+  if (currentScreen == Screen::Camera) {
+    Camera* still = findCamera(fullEid);
+    if (still) {
+      camOpen = static_cast<size_t>(still - cams);
+    } else {
+      currentScreen = Screen::Cameras;
+    }
+  }
+  if (currentScreen == Screen::Cameras) wantStaleThumbs();
+  dirty = true;
+  return nullptr;
+}
+
 // Applies one message. Returns nullptr on success or an error code for the ack.
 const char* apply(const char* t, JsonDocument& doc) {
   if (strcmp(t, "hello") == 0) {
     if (!doc["v"].is<int>() || !doc["name"].is<const char*>()) return kErrBadField;
     phoneHello = true;
+    for (StepSent& e : stepSent) e = {INT32_MIN, -1};  // send every day again
+    stepsUnsupported = false;
     dirty = true;
     Serial.printf("EV phone hello: v%d %s\n", doc["v"].as<int>(), doc["name"].as<const char*>());
     return nullptr;
@@ -504,13 +869,14 @@ const char* apply(const char* t, JsonDocument& doc) {
     if (notifCount == kMaxNotifs) notifCount--;
     memmove(&notifs[1], &notifs[0], notifCount * sizeof(Notif));
     Notif& n = notifs[0];
+    n.seq = nextNotifSeq++;
     toAscii(doc["title"], n.title, sizeof(n.title));
     toAscii(doc["body"], n.body, sizeof(n.body));
     strlcpy(n.tag, tag, sizeof(n.tag));
     n.prio = static_cast<uint8_t>(prio);
     n.ts = doc["ts"];
     notifCount++;
-    if (currentScreen == Screen::Clock) unseenNotification = true;
+    if (currentScreen != Screen::Venture && currentScreen != Screen::Notifs) unseenNotification = true;
     startVibration(n.prio);
     dirty = true;
     return nullptr;
@@ -592,9 +958,89 @@ const char* apply(const char* t, JsonDocument& doc) {
       toAscii(day["cond"], w.cond, sizeof(w.cond));
       w.hi = day["hi"] | kNoTemp;
       w.lo = day["lo"] | kNoTemp;
+      w.pop = day["pop"] | -1;
     }
+    for (size_t i = weatherDayCount; i < kMaxWeatherDays; i++) weatherHourCount[i] = 0;  // days gone
     Serial.printf("EV weather: %s %d, %u days\n", weatherKnown ? weatherCond : "(cleared)", weatherTemp,
                   static_cast<unsigned>(weatherDayCount));
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "find") == 0) {
+    if (!doc["on"].is<bool>()) return kErrBadField;
+    const bool on = doc["on"];
+    findUi = on ? FindUi::Ringing : FindUi::Idle;
+    Serial.printf("EV phone %s\n", on ? "is ringing" : "stopped ringing");
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "media") == 0) {
+    if (!doc["active"].is<bool>()) return kErrBadField;
+    if (!doc["vol"].isNull() && (!doc["vol"].is<int>() || doc["vol"] < 0 || doc["vol"] > 100)) return kErrBadField;
+    media.known = true;
+    media.active = doc["active"];
+    media.access = doc["access"] | true;
+    media.playing = doc["playing"] | false;
+    media.muted = doc["muted"] | false;
+    media.vol = doc["vol"] | 0;
+    media.pos = doc["pos"].is<int64_t>() ? doc["pos"].as<int64_t>() : -1;
+    media.dur = doc["dur"].is<int64_t>() && doc["dur"].as<int64_t>() > 0 ? doc["dur"].as<int64_t>() : -1;
+    media.posAt = millis();
+    toAscii(doc["title"] | "", media.title, sizeof(media.title));
+    toAscii(doc["artist"] | "", media.artist, sizeof(media.artist));
+    toAscii(doc["app"] | "", media.app, sizeof(media.app));
+    strlcpy(media.art, doc["art"] | "", sizeof(media.art));
+    Serial.printf("EV media: %s%s, vol %d%s\n", media.active ? (media.playing ? "playing " : "paused ") : "nothing playing",
+                  media.active ? media.title : "", media.vol, media.muted ? " muted" : "");
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "queue") == 0) {
+    JsonArray items = doc["items"];
+    if (items.isNull() || items.size() > kMaxQueue) return kErrBadField;
+    for (JsonObject it : items) {
+      if (!it["qid"].is<int64_t>() || !it["title"].is<const char*>()) return kErrBadField;
+    }
+    queueCount = 0;
+    queueCur = doc["cur"].is<int64_t>() ? doc["cur"].as<int64_t>() : -1;
+    size_t curAt = 0;
+    for (JsonObject it : items) {
+      QueueItem& q = queueItems[queueCount];
+      q.qid = it["qid"].as<int64_t>();
+      toAscii(it["title"], q.title, sizeof(q.title));
+      toAscii(it["artist"] | "", q.artist, sizeof(q.artist));
+      if (q.qid == queueCur) curAt = queueCount;
+      queueCount++;
+    }
+    // The song playing now second from the top, so the one before it shows too.
+    queueFirst = vw::scrollList(curAt > 0 ? curAt - 1 : 0, queueCount, kListVisible, 0);
+    queueUi = QueueUi::Ready;
+    Serial.printf("EV queue: %u songs\n", static_cast<unsigned>(queueCount));
+    dirty = true;
+    return nullptr;
+  }
+  if (strcmp(t, "cameras") == 0) return applyCameras(doc);
+  if (strcmp(t, "img") == 0) return applyImage(doc);
+  if (strcmp(t, "hourly") == 0) {
+    if (!doc["day"].is<int>() || doc["day"] < 0 || doc["day"] >= static_cast<int>(kMaxWeatherDays)) return kErrBadField;
+    JsonArray hours = doc["hours"];
+    if (!hours.isNull() && hours.size() > kMaxHours) return kErrBadField;
+    for (JsonObject hr : hours) {
+      if (!hr["h"].is<int>() || hr["h"] < 0 || hr["h"] > 23 || !hr["cond"].is<const char*>()) return kErrBadField;
+      if (!hr["temp"].isNull() && !hr["temp"].is<int>()) return kErrBadField;
+      if (!hr["pop"].isNull() && (!hr["pop"].is<int>() || hr["pop"] < 0 || hr["pop"] > 100)) return kErrBadField;
+    }
+    const size_t day = doc["day"].as<size_t>();
+    uint8_t n = 0;
+    for (JsonObject hr : hours) {
+      WeatherHour& w = weatherHours[day][n++];
+      w.h = static_cast<int8_t>(hr["h"].as<int>());
+      w.temp = static_cast<int16_t>(hr["temp"] | kNoTemp);
+      w.pop = static_cast<int8_t>(hr["pop"] | -1);
+      toAscii(hr["cond"], w.cond, sizeof(w.cond));
+    }
+    weatherHourCount[day] = n;
+    Serial.printf("EV hourly: day %u, %u hours\n", static_cast<unsigned>(day), n);
     dirty = true;
     return nullptr;
   }
@@ -602,6 +1048,14 @@ const char* apply(const char* t, JsonDocument& doc) {
     if (!doc["wake_s"].is<int>() || doc["wake_s"] < 1 || doc["wake_s"] > 120) return kErrBadField;
     if (!doc["lock_s"].isNull() && (!doc["lock_s"].is<int>() || doc["lock_s"] < 0 || doc["lock_s"] > 600)) {
       return kErrBadField;
+    }
+    if (!doc["step_goal"].isNull() &&
+        (!doc["step_goal"].is<int>() || doc["step_goal"] < 100 || doc["step_goal"] > 100000)) {
+      return kErrBadField;
+    }
+    if (!doc["step_goal"].isNull() && doc["step_goal"].as<uint32_t>() != stepGoal) {
+      stepGoal = doc["step_goal"].as<uint32_t>();
+      stepPrefs.putUInt("goal", stepGoal);
     }
     wakeSeconds = doc["wake_s"].as<uint16_t>();
     if (!doc["lock_s"].isNull()) autoLockSeconds = doc["lock_s"].as<uint16_t>();
@@ -628,6 +1082,28 @@ void handleAck(JsonDocument& doc) {
   for (Pending& p : pending) {
     if (!p.used || p.id != ackId) continue;
     p.used = false;
+    if (!ok && snapBusy && p.id == snapId) onSnapFailed(doc["err"] | "failed");
+    if (stepsAsked && p.id == stepsAskId) onStepsAck(ok, doc["err"] | "failed");
+    if (mediaAsked && p.id == mediaCmdId) {
+      mediaAsked = false;
+      if (ok) {
+        mediaOp[0] = '\0';
+      } else {
+        showMediaError(doc["err"] | "failed");
+      }
+    }
+    if (findAsked && p.id == findId) {
+      findAsked = false;
+      if (!ok) {
+        findUi = FindUi::Failed;
+        strlcpy(findErr, doc["err"] | "failed", sizeof(findErr));
+      } else if (findUi == FindUi::Asking) {
+        findUi = FindUi::Ringing;  // the phone's own "find" confirms it
+      } else if (findUi == FindUi::Stopping) {
+        findUi = FindUi::Idle;
+      }
+      dirty = true;
+    }
     if (p.isCmd && !ok) {
       cmdUi = CmdUi::NotSent;
       strlcpy(cmdErr, doc["err"] | "failed", sizeof(cmdErr));
@@ -698,6 +1174,26 @@ void onDisconnect() {
   seen.clear();
   for (Pending& p : pending) p.used = false;
   if (cmdUi == CmdUi::Sending) cmdUi = CmdUi::None;
+  snapBusy = false;
+  rxParts = 0;
+  findAsked = false;
+  if (findUi != FindUi::Failed) findUi = FindUi::Idle;  // unknown until the phone says again
+  for (size_t i = 0; i < camCount; i++) {
+    PicState& st = cams[i].thumb.state;
+    if (st == PicState::Wanted || st == PicState::Loading) st = PicState::NoPhone;
+  }
+  if (full.state == PicState::Wanted || full.state == PicState::Loading) full.state = PicState::NoPhone;
+  if (art.state == PicState::Wanted || art.state == PicState::Loading) {
+    art.state = PicState::Idle;
+    artKey[0] = '\0';  // asked for again when the phone is back
+  }
+  media.known = false;
+  mediaAsked = false;
+  stepsAsked = false;
+  if (queueUi == QueueUi::Loading) {
+    queueUi = QueueUi::Failed;
+    strlcpy(queueErr, "no phone", sizeof(queueErr));
+  }
   lastSyncEpoch = nowEpoch();
   Serial.println("EV disconnected, advertising again");
   dirty = true;
@@ -794,14 +1290,15 @@ void renderVenture() {
   } else {
     strlcpy(buf, "--:--", sizeof(buf));
   }
-  screen.drawString(buf, 4, 4);
+  drawMenuIcon();
+  screen.drawString(buf, kVentureTimeX, 4);
   const int timeW = screen.textWidth(buf);
   const int batW = drawBattery();  // top right
   if (notifCount > 1) {
     // Between the time and the battery.
     snprintf(buf, sizeof(buf), "%u new", static_cast<unsigned>(notifCount));
     screen.setTextColor(kYellow, kBlack);
-    const int x = 4 + timeW + 12;
+    const int x = kVentureTimeX + timeW + 12;
     if (x + screen.textWidth(buf) <= 236 - batW - 8) screen.drawString(buf, x, 4);
   }
 
@@ -875,8 +1372,6 @@ void renderVenture() {
     screen.fillTriangle(222, b - 22, 236, b - 22, 229, b - 10, kWhite);
   }
 
-  screen.pushSprite(0, 0);
-  dirty = false;
 }
 
 // Draws "21" plus a small degree ring; returns the x after it.
@@ -918,6 +1413,7 @@ void renderClock() {
     screen.setTextSize(1);
     screen.setTextFont(7);
   }
+  drawMenuIcon();
   screen.drawString(buf, 120, weather ? 52 : 72);
   screen.setTextSize(1);
 
@@ -936,6 +1432,7 @@ void renderClock() {
   screen.setTextDatum(TL_DATUM);
 
   int bottomY = 196;
+  clockNewTop = 240;
   if (weather) {
     // Now: "21°" large, the condition beside it.
     screen.drawFastHLine(0, 120, 240, kGrey);
@@ -980,8 +1477,10 @@ void renderClock() {
     if (weather) {
       screen.fillRect(0, bottomY - 2, 240, 240 - bottomY + 2, kBlack);  // over the 2nd forecast day if needed
       drawWrapped(line, 4, bottomY - 2, 232, 26, 1);
+      clockNewTop = bottomY - 4;
     } else {
       drawWrapped(line, 4, 166, 232, 30, 2);
+      clockNewTop = 160;
     }
   } else if (screenLocked) {
     screen.setTextColor(kYellow, kBlack);
@@ -990,8 +1489,6 @@ void renderClock() {
     screen.setTextColor(kWhite, kBlack);
     screen.drawString("Tap for more", 4, bottomY);  // or a double press, or a swipe
   }
-  screen.pushSprite(0, 0);
-  dirty = false;
 }
 
 // A swatch: its fill, and a letter in black or white for contrast (never color alone).
@@ -1097,18 +1594,962 @@ void renderLight() {
     screen.drawString(sw->letter, (x0 + x1) / 2, (vw::kDetailSwatchTop + 236) / 2);
   }
   screen.setTextDatum(TL_DATUM);
-  screen.pushSprite(0, 0);
-  dirty = false;
+}
+
+// ---- Headers, lists and the app drawer -----------------------------------------
+
+// Three bars in the top-left corner: opens the app drawer.
+void drawMenuIcon() {
+  for (int k = 0; k < 3; k++) screen.fillRoundRect(8, 6 + k * 8, 24, 4, 2, kWhite);
+}
+
+void drawBackIcon() { screen.fillTriangle(6, 22, 20, 10, 20, 34, kWhite); }
+
+// The header of the screens below: menu or back, a title, the battery, a divider.
+void drawHeader(bool back, const char* title) {
+  if (back) {
+    drawBackIcon();
+  } else {
+    drawMenuIcon();
+  }
+  const int batW = drawBattery();
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextColor(kWhite, kBlack);
+  screen.setTextDatum(TL_DATUM);
+  drawWrapped(title, 42, 10, 236 - 42 - (batW ? batW + 8 : 0), 26, 1);
+  screen.drawFastHLine(0, vw::kHeaderH, 240, kGrey);
+}
+
+// A white bar on the right edge when a list or text is longer than the screen.
+void drawScrollbar(size_t first, size_t visible, size_t count, int top, int bottom) {
+  if (count <= visible) return;
+  const int h = bottom - top;
+  int thumbH = static_cast<int>(h * visible / count);
+  if (thumbH < 16) thumbH = 16;
+  const int y = top + static_cast<int>((h - thumbH) * first / (count - visible));
+  screen.fillRoundRect(235, y, 5, thumbH, 2, kWhite);
+}
+
+// A small raindrop before a rain chance, so "40%" isn't mistaken for the battery.
+void drawDrop(int cx, int top) {
+  screen.fillTriangle(cx - 5, top + 9, cx + 5, top + 9, cx, top, kWhite);
+  screen.fillCircle(cx, top + 11, 5, kWhite);
+}
+
+// One forecast row (48 px): label and temperature on top, condition and rain chance below.
+void drawForecastRow(int y, const char* label, const char* temps, bool degree, const char* cond, int pop,
+                     bool divider) {
+  if (divider) screen.drawFastHLine(0, y, 232, kGrey);
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextColor(kWhite, kBlack);
+  screen.setTextDatum(TL_DATUM);
+  screen.drawString(label, 8, y + 3);
+  if (temps[0]) {
+    const int w = screen.textWidth(temps) + (degree ? 12 : 0);
+    screen.drawString(temps, 230 - w, y + 3);
+    if (degree) {
+      const int right = 230 - 12;
+      screen.drawCircle(right + 5, y + 7, 4, kWhite);
+      screen.drawCircle(right + 5, y + 7, 3, kWhite);
+    }
+  }
+  int condW = 222;
+  if (pop > 0) {
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%d%%", pop);
+    const int w = screen.textWidth(buf);
+    screen.drawString(buf, 230 - w, y + 25);
+    drawDrop(230 - w - 10, y + 27);
+    condW = 222 - w - 24;
+  }
+  screen.setTextColor(kYellow, kBlack);
+  drawWrapped(cond, 8, y + 25, condW, 26, 1);
+}
+
+void formatTemps(int hi, int lo, char* buf, size_t n) {
+  if (hi != kNoTemp && lo != kNoTemp) {
+    snprintf(buf, n, "%d/%d", hi, lo);
+  } else if (hi != kNoTemp) {
+    snprintf(buf, n, "%d", hi);
+  } else if (lo != kNoTemp) {
+    snprintf(buf, n, "Low %d", lo);
+  } else {
+    buf[0] = '\0';
+  }
+}
+
+// Weather app: one row per forecast day (up to 7); tap a day for its hours.
+void renderWeather() {
+  screen.fillSprite(kBlack);
+  drawHeader(false, "Weather");
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  if (!weatherKnown || weatherDayCount == 0) {
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString(weatherKnown ? "No forecast" : "No weather", 8, kListAreaTop + 12);
+    screen.drawString(weatherKnown ? "from the phone" : "Pick in the app", 8, kListAreaTop + 40);
+    return;
+  }
+  weatherFirst = vw::scrollList(weatherFirst, weatherDayCount, kListVisible, 0);
+  for (size_t row = 0; row < kListVisible && weatherFirst + row < weatherDayCount; row++) {
+    const WeatherDay& w = weatherDays[weatherFirst + row];
+    char temps[16];
+    formatTemps(w.hi, w.lo, temps, sizeof(temps));
+    drawForecastRow(kListAreaTop + static_cast<int>(row) * kListRowH, w.d, temps, false, w.cond, w.pop, row > 0);
+  }
+  drawScrollbar(weatherFirst, kListVisible, weatherDayCount, kListAreaTop, 238);
+}
+
+// One day's hours: "15:00" and the temperature, the condition and rain chance below.
+void renderHours() {
+  if (hoursDay >= weatherDayCount) {  // the day is gone from the forecast
+    currentScreen = Screen::Weather;
+    renderWeather();
+    return;
+  }
+  screen.fillSprite(kBlack);
+  drawHeader(true, weatherDays[hoursDay].d);
+  const size_t count = weatherHourCount[hoursDay];
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  if (count == 0) {
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString("No hourly forecast", 8, kListAreaTop + 12);
+    screen.drawString("for this day", 8, kListAreaTop + 40);
+    return;
+  }
+  hoursFirst = vw::scrollList(hoursFirst, count, kListVisible, 0);
+  for (size_t row = 0; row < kListVisible && hoursFirst + row < count; row++) {
+    const WeatherHour& h = weatherHours[hoursDay][hoursFirst + row];
+    char label[8], temps[8] = "";
+    snprintf(label, sizeof(label), "%02d:00", h.h);
+    if (h.temp != kNoTemp) snprintf(temps, sizeof(temps), "%d", h.temp);
+    drawForecastRow(kListAreaTop + static_cast<int>(row) * kListRowH, label, temps, temps[0] != '\0', h.cond, h.pop,
+                    row > 0);
+  }
+  drawScrollbar(hoursFirst, kListVisible, count, kListAreaTop, 238);
+}
+
+// "14:05" for today, "Mon 14:05" for another day; "" when the time isn't known.
+void formatWhen(int64_t ts, char* out, size_t n) {
+  out[0] = '\0';
+  if (ts <= 0) return;
+  static const char* const kDays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  const int64_t off = static_cast<int64_t>(tzOffsetMin) * 60;
+  const time_t local = static_cast<time_t>(ts + off);
+  struct tm tm;
+  gmtime_r(&local, &tm);
+  const bool today = timeKnown && (nowEpoch() + off) / 86400 == (ts + off) / 86400;
+  if (today) {
+    snprintf(out, n, "%02d:%02d", tm.tm_hour, tm.tm_min);
+  } else {
+    snprintf(out, n, "%s %02d:%02d", kDays[tm.tm_wday], tm.tm_hour, tm.tm_min);
+  }
+}
+
+// Alerts app (the notifications): newest first, the title and then the time and the start of the text.
+void renderNotifs() {
+  screen.fillSprite(kBlack);
+  drawHeader(false, "Alerts");
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  if (notifCount == 0) {
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString("No notifications", 8, kListAreaTop + 12);
+    return;
+  }
+  notifsFirst = vw::scrollList(notifsFirst, notifCount, kListVisible, 0);
+  for (size_t row = 0; row < kListVisible && notifsFirst + row < notifCount; row++) {
+    const Notif& n = notifs[notifsFirst + row];
+    const int y = kListAreaTop + static_cast<int>(row) * kListRowH;
+    if (row > 0) screen.drawFastHLine(0, y, 232, kGrey);
+    screen.setTextColor(kWhite, kBlack);
+    drawWrapped(n.title[0] ? n.title : n.body, 8, y + 3, 222, 26, 1);
+    char when[16], line[200];
+    formatWhen(n.ts, when, sizeof(when));
+    snprintf(line, sizeof(line), "%s%s%s", when, when[0] ? " " : "", n.title[0] ? n.body : "");
+    screen.setTextColor(kYellow, kBlack);
+    drawWrapped(line, 8, y + 25, 222, 26, 1);
+  }
+  drawScrollbar(notifsFirst, kListVisible, notifCount, kListAreaTop, 238);
+}
+
+Notif* findNotif(uint32_t seq) {
+  for (size_t i = 0; i < notifCount; i++) {
+    if (notifs[i].seq == seq) return &notifs[i];
+  }
+  return nullptr;
+}
+
+int spriteTextWidth(const char* text, void*) { return screen.textWidth(text); }
+
+// The whole notification: its title in yellow, then the text in white, word-wrapped.
+// Swipe up and down to scroll. Fills lines and returns how many there are.
+constexpr size_t kNotifMaxLines = 64;
+struct NotifLine {
+  const char* text;
+  vw::TextLine span;
+};
+size_t layoutNotif(const Notif& n, NotifLine* out, size_t* titleLines) {
+  vw::TextLine spans[kNotifMaxLines];
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  size_t count = 0;
+  const size_t t = vw::wrapText(n.title, 224, spriteTextWidth, nullptr, spans, kNotifMaxLines);
+  for (size_t i = 0; i < t; i++) out[count++] = {n.title, spans[i]};
+  *titleLines = count;
+  if (count > 0 && n.body[0] && count < kNotifMaxLines) out[count++] = {"", {0, 0}};  // a gap
+  const size_t b = vw::wrapText(n.body, 224, spriteTextWidth, nullptr, spans, kNotifMaxLines - count);
+  for (size_t i = 0; i < b; i++) out[count++] = {n.body, spans[i]};
+  return count;
+}
+
+void renderNotif() {
+  const Notif* n = findNotif(notifOpenSeq);
+  if (!n) {  // cleared by the phone meanwhile
+    currentScreen = notifReturn;
+    switch (currentScreen) {
+      case Screen::Clock: renderClock(); break;
+      case Screen::Venture: renderVenture(); break;
+      default: currentScreen = Screen::Notifs; renderNotifs(); break;
+    }
+    return;
+  }
+  screen.fillSprite(kBlack);
+  char when[16];
+  formatWhen(n->ts, when, sizeof(when));
+  drawHeader(true, when[0] ? when : "Notification");
+  static NotifLine lines[kNotifMaxLines];
+  size_t titleLines = 0;
+  const size_t count = layoutNotif(*n, lines, &titleLines);
+  notifLineFirst = vw::scrollList(notifLineFirst, count, kNotifVisible, 0);
+  char buf[128];
+  for (size_t row = 0; row < kNotifVisible && notifLineFirst + row < count; row++) {
+    const size_t i = notifLineFirst + row;
+    memcpy(buf, lines[i].text + lines[i].span.start, lines[i].span.len);
+    buf[lines[i].span.len] = '\0';
+    screen.setTextColor(i < titleLines ? kYellow : kWhite, kBlack);
+    screen.drawString(buf, 8, kListAreaTop + 4 + static_cast<int>(row) * kNotifLineH);
+  }
+  drawScrollbar(notifLineFirst, kNotifVisible, count, kListAreaTop, 238);
+}
+
+// ---- Cameras: the list and one camera full screen --------------------------------
+
+// What a picture's state says in words; "" when there is nothing to say.
+const char* pictureLabel(const Picture& p) {
+  switch (p.state) {
+    case PicState::Wanted:
+    case PicState::Loading: return "Loading";  // "Loading..." is wider than the list's button
+    case PicState::Failed: return "Failed";
+    case PicState::NoPhone: return "No phone";
+    default: return "";
+  }
+}
+
+// Cameras app: two cameras a screen, each with its name, its picture, and Refresh.
+void renderCameras() {
+  screen.fillSprite(kBlack);
+  drawHeader(false, "Cameras");
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextDatum(TL_DATUM);
+  if (!camerasOk || camCount == 0) {
+    screen.setTextColor(kWhite, kBlack);
+    if (!camerasOk) {
+      screen.drawString("Not on this watch", 8, kListAreaTop + 12);
+      screen.drawString("(no PSRAM)", 8, kListAreaTop + 40);
+    } else if (connected && phoneHello) {
+      screen.drawString("No cameras in", 8, kListAreaTop + 12);
+      screen.drawString("Home Assistant", 8, kListAreaTop + 40);
+    } else {
+      screen.drawString("Waiting for", 8, kListAreaTop + 12);
+      screen.drawString("the phone", 8, kListAreaTop + 40);
+    }
+    return;
+  }
+  camFirst = vw::scrollList(camFirst, camCount, vw::kCamVisible, 0);
+  for (size_t row = 0; row < vw::kCamVisible && camFirst + row < camCount; row++) {
+    const Camera& c = cams[camFirst + row];
+    const int y = kListAreaTop + static_cast<int>(row) * vw::kCamRowH;
+    if (row > 0) screen.drawFastHLine(0, y, 232, kGrey);
+    screen.setTextColor(kWhite, kBlack);
+    drawWrapped(c.name, 8, y + 3, 222, 26, 1);
+    const int py = y + vw::kCamPicTop;
+    if (c.thumb.has) {
+      screen.pushImage(vw::kCamPicX, py, vw::kThumbW, vw::kThumbH, c.thumb.px);
+    } else {
+      screen.drawRect(vw::kCamPicX, py, vw::kThumbW, vw::kThumbH, kGrey);
+    }
+    // Refresh, and below it the state or when the picture was taken.
+    const int bw = 232 - vw::kCamBtnX;
+    for (int k = 0; k < 2; k++) {
+      screen.drawRoundRect(vw::kCamBtnX + k, py + k, bw - 2 * k, vw::kThumbH - 2 * k, 10, kWhite);
+    }
+    screen.setTextDatum(TC_DATUM);
+    const int cx = vw::kCamBtnX + bw / 2;
+    screen.drawString("Refresh", cx, py + 6);
+    const char* label = pictureLabel(c.thumb);
+    char when[16] = "";
+    if (!*label && c.thumb.has) formatWhen(c.thumb.ts, when, sizeof(when));
+    screen.setTextColor(*label ? kYellow : kWhite, kBlack);
+    screen.drawString(*label ? label : when, cx, py + 34);
+    screen.setTextDatum(TL_DATUM);
+  }
+  drawScrollbar(camFirst, vw::kCamVisible, camCount, kListAreaTop, 238);
+}
+
+// One camera, its picture filling the screen; back (top left) and Refresh (bottom right)
+// on black so they show on any picture, and the name and time top right.
+void renderCamera() {
+  if (camOpen >= camCount) {
+    currentScreen = Screen::Cameras;
+    renderCameras();
+    return;
+  }
+  const Camera& c = cams[camOpen];
+  screen.fillSprite(kBlack);
+  const bool mine = full.has && strcmp(fullEid, c.eid) == 0;
+  if (mine) {
+    screen.pushImage(0, 0, vw::kFullSide, vw::kFullSide, full.px);
+  } else if (c.thumb.has) {  // the small picture until the big one arrives
+    screen.pushImage((240 - vw::kThumbW) / 2, (240 - vw::kThumbH) / 2, vw::kThumbW, vw::kThumbH, c.thumb.px);
+  }
+  // Back.
+  screen.fillRoundRect(4, 4, 52, 44, 10, kBlack);
+  screen.drawRoundRect(4, 4, 52, 44, 10, kWhite);
+  screen.fillTriangle(16, 26, 34, 12, 34, 40, kWhite);
+  // The name, top right of back.
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextDatum(TL_DATUM);
+  // The name and where it is in the list ("2/3"), so you know when you've seen them all.
+  char title[40];
+  if (camCount > 1) {
+    snprintf(title, sizeof(title), "%u/%u %s", static_cast<unsigned>(camOpen + 1), static_cast<unsigned>(camCount),
+             c.name);
+  } else {
+    strlcpy(title, c.name, sizeof(title));
+  }
+  const int nw = screen.textWidth(title) < 172 ? screen.textWidth(title) : 172;
+  screen.fillRect(60, 4, nw + 12, 32, kBlack);
+  screen.setTextColor(kWhite, kBlack);
+  drawWrapped(title, 66, 8, 172, 26, 1);
+  // Bottom left: what is happening, or when the picture was taken.
+  char when[16] = "";
+  const char* label = pictureLabel(full);
+  if (!*label && mine) formatWhen(full.ts, when, sizeof(when));
+  const char* status = *label ? label : when;
+  if (*status) {
+    const int sw = screen.textWidth(status);
+    screen.fillRect(0, 204, sw + 14, 36, kBlack);
+    screen.setTextColor(*label ? kYellow : kWhite, kBlack);
+    screen.drawString(status, 7, 210);
+  }
+  // Refresh.
+  const int bx = vw::kCamRefreshX + 4, by = vw::kCamRefreshY + 6, bw = 236 - bx, bh = 236 - by;
+  screen.fillRoundRect(bx, by, bw, bh, 10, kBlack);
+  screen.drawRoundRect(bx, by, bw, bh, 10, kWhite);
+  screen.drawRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 9, kWhite);
+  screen.setTextDatum(MC_DATUM);
+  screen.setTextColor(kWhite, kBlack);
+  screen.drawString("Refresh", bx + bw / 2, by + bh / 2);
+  screen.setTextDatum(TL_DATUM);
+}
+
+// ---- Find phone -------------------------------------------------------------------
+
+// Find phone: a big button that says what a tap does (Ring phone / Stop), and the state below.
+void renderFind() {
+  screen.fillSprite(kBlack);
+  drawHeader(false, "Find");  // "Find phone" is too wide beside "100%"; the button says "Ring phone"
+  const bool ringing = findUi == FindUi::Ringing || findUi == FindUi::Stopping;
+  const int top = vw::kFindBtnTop, h = vw::kFindBtnBottom - vw::kFindBtnTop;
+  const uint16_t frame = ringing ? kYellow : kWhite;
+  for (int k = 0; k < (ringing ? 4 : 2); k++) screen.drawRoundRect(8 + k, top + k, 224 - 2 * k, h - 2 * k, 16, frame);
+  screen.setFreeFont(&FreeSansBold24pt7b);
+  screen.setTextDatum(MC_DATUM);
+  screen.setTextColor(ringing ? kYellow : kWhite, kBlack);
+  screen.drawString(ringing ? "Stop" : "Ring", 120, top + h / 2 - 16);
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.drawString(ringing ? "ringing" : "phone", 120, top + h / 2 + 22);
+  screen.setTextDatum(TL_DATUM);
+  const char* line1 = "";
+  const char* line2 = "";
+  switch (findUi) {
+    case FindUi::Idle:
+      line1 = connected && phoneHello ? "Rings at full" : "Waiting for";
+      line2 = connected && phoneHello ? "volume" : "the phone";
+      break;
+    case FindUi::Asking: line1 = "Asking the"; line2 = "phone..."; break;
+    case FindUi::Stopping: line1 = "Stopping..."; break;
+    case FindUi::Ringing: line1 = "Phone is"; line2 = "ringing"; break;
+    case FindUi::Failed:
+      line1 = "Not sent:";
+      line2 = strcmp(findErr, "unknown_type") == 0 ? "update the app" : findErr;
+      break;
+  }
+  screen.setTextColor(findUi == FindUi::Idle ? kWhite : kYellow, kBlack);
+  screen.drawString(line1, 8, 184);
+  screen.drawString(line2, 8, 210);
+}
+
+void sendFind(bool on) {
+  if (!connected || !phoneHello) {
+    findUi = FindUi::Failed;
+    strlcpy(findErr, "no phone", sizeof(findErr));
+    dirty = true;
+    return;
+  }
+  JsonDocument doc;
+  doc["t"] = "find";
+  doc["on"] = on;
+  findId = sendTracked(doc, false);
+  findAsked = true;
+  findUi = on ? FindUi::Asking : FindUi::Stopping;
+  Serial.printf("EV find phone: %s\n", on ? "ring" : "stop");
+  dirty = true;
+}
+
+// ---- Music ------------------------------------------------------------------------
+
+void showMediaError(const char* err) {
+  // Undo what the button showed at once.
+  if (strcmp(mediaOp, "toggle") == 0 && media.active && media.access) {
+    media.pos = vw::trackPosition(media.pos, media.posAt, millis(), media.playing, media.dur);
+    media.posAt = millis();
+    media.playing = !media.playing;
+  } else if (strcmp(mediaOp, "mute") == 0 && media.known) {
+    media.muted = !media.muted;
+  }
+  if (strcmp(mediaOp, "queue") == 0) {
+    queueUi = QueueUi::Failed;
+    strlcpy(queueErr, strcmp(err, "unknown_type") == 0 || strcmp(err, "bad_field") == 0 ? "update the app" : err,
+            sizeof(queueErr));
+  }
+  mediaOp[0] = '\0';
+  strlcpy(mediaErr, strcmp(err, "unknown_type") == 0 ? "update the app" : err, sizeof(mediaErr));
+  mediaErrUntil = millis() + 3000;
+  if (mediaErrUntil == 0) mediaErrUntil = 1;
+  Serial.printf("EV media button not done: %s\n", mediaErr);
+  dirty = true;
+}
+
+void sendMedia(const char* op) {
+  strlcpy(mediaOp, op, sizeof(mediaOp));
+  if (!connected || !phoneHello) return showMediaError("no phone");
+  JsonDocument doc;
+  doc["t"] = "media_cmd";
+  doc["op"] = op;
+  mediaCmdId = sendTracked(doc, false);
+  mediaAsked = true;
+  Serial.printf("EV media: %s\n", op);
+}
+
+// Buttons: prev / play-pause / next / volume; in volume mode down / mute / up / back.
+// Play-pause and mute show their new state at once; the phone's answer corrects it.
+void onMusicButton(int b) {
+  if (b < 0) return;
+  musicPressed = b;
+  musicPressedUntil = millis() + 250;
+  dirty = true;
+  if (!musicVolume) {
+    switch (b) {
+      case 0: return sendMedia("prev");
+      case 1:
+        if (media.active && media.access) {
+          media.pos = vw::trackPosition(media.pos, media.posAt, millis(), media.playing, media.dur);
+          media.posAt = millis();
+          media.playing = !media.playing;
+        }
+        return sendMedia("toggle");
+      case 2: return sendMedia("next");
+      default: musicVolume = true; return;
+    }
+  }
+  switch (b) {
+    case 0: return sendMedia("vol_down");
+    case 1:
+      if (media.known) media.muted = !media.muted;
+      return sendMedia("mute");
+    case 2: return sendMedia("vol_up");
+    default: musicVolume = false; return;
+  }
+}
+
+void drawSpeaker(int cx, int cy, bool muted) {
+  screen.fillRect(cx - 13, cy - 5, 7, 10, kWhite);
+  screen.fillTriangle(cx - 7, cy, cx + 2, cy - 11, cx + 2, cy + 11, kWhite);
+  if (muted) {
+    for (int k = 0; k < 3; k++) {
+      screen.drawLine(cx + 6 + k, cy - 6, cx + 14 + k, cy + 6, kWhite);
+      screen.drawLine(cx + 14 + k, cy - 6, cx + 6 + k, cy + 6, kWhite);
+    }
+  } else {
+    screen.fillRect(cx + 6, cy - 4, 3, 8, kWhite);
+    screen.fillRect(cx + 11, cy - 8, 3, 16, kWhite);
+  }
+}
+
+void drawMusicButton(int i) {
+  const int x = vw::kMusicBtnX0 + i * (vw::kMusicBtnW + vw::kMusicBtnGap);
+  const int y = vw::kMusicBtnTop, h = 240 - vw::kMusicBtnTop - 1, w = vw::kMusicBtnW;
+  const int cx = x + w / 2, cy = y + h / 2;
+  if (musicPressed == i) screen.fillRoundRect(x, y, w, h, 10, kGrey);
+  screen.drawRoundRect(x, y, w, h, 10, kWhite);
+  screen.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 9, kWhite);
+  if (!musicVolume) {
+    switch (i) {
+      case 0:  // previous: |<<
+        screen.fillRect(cx - 14, cy - 10, 4, 20, kWhite);
+        screen.fillTriangle(cx - 10, cy, cx + 1, cy - 10, cx + 1, cy + 10, kWhite);
+        screen.fillTriangle(cx + 1, cy, cx + 12, cy - 10, cx + 12, cy + 10, kWhite);
+        break;
+      case 1:
+        if (media.playing) {
+          screen.fillRect(cx - 10, cy - 12, 7, 24, kWhite);
+          screen.fillRect(cx + 3, cy - 12, 7, 24, kWhite);
+        } else {
+          screen.fillTriangle(cx - 9, cy - 13, cx - 9, cy + 13, cx + 13, cy, kWhite);
+        }
+        break;
+      case 2:  // next: >>|
+        screen.fillTriangle(cx - 12, cy - 10, cx - 12, cy + 10, cx - 1, cy, kWhite);
+        screen.fillTriangle(cx - 1, cy - 10, cx - 1, cy + 10, cx + 10, cy, kWhite);
+        screen.fillRect(cx + 10, cy - 10, 4, 20, kWhite);
+        break;
+      default: drawSpeaker(cx, cy, media.muted); break;
+    }
+    return;
+  }
+  switch (i) {
+    case 0: screen.fillRect(cx - 11, cy - 2, 22, 5, kWhite); break;  // -
+    case 1: drawSpeaker(cx, cy, !media.muted); break;                // what a tap does: mute or unmute
+    case 2:                                                          // +
+      screen.fillRect(cx - 11, cy - 2, 22, 5, kWhite);
+      screen.fillRect(cx - 2, cy - 11, 5, 22, kWhite);
+      break;
+    default: screen.fillTriangle(cx - 10, cy, cx + 6, cy - 12, cx + 6, cy + 12, kWhite); break;  // back
+  }
+}
+
+// A note when there is no album art.
+void drawNoArt() {
+  const int x = vw::kArtX, y = vw::kArtY, s = vw::kArtSide;
+  screen.drawRoundRect(x, y, s, s, 8, kGrey);
+  screen.fillCircle(x + 38, y + 66, 10, kGrey);
+  screen.fillCircle(x + 66, y + 58, 10, kGrey);
+  screen.fillRect(x + 44, y + 24, 5, 42, kGrey);
+  screen.fillRect(x + 72, y + 16, 5, 42, kGrey);
+  screen.fillTriangle(x + 44, y + 24, x + 77, y + 16, x + 77, y + 26, kGrey);
+  screen.fillTriangle(x + 44, y + 24, x + 44, y + 34, x + 77, y + 26, kGrey);
+}
+
+// Queue: asks the phone each time, so it is never stale.
+void openQueue(const char* why) {
+  queueCount = 0;
+  queueFirst = 0;
+  if (!connected || !phoneHello) {
+    queueUi = QueueUi::Failed;
+    strlcpy(queueErr, "no phone", sizeof(queueErr));
+  } else {
+    queueUi = QueueUi::Loading;
+    sendMedia("queue");
+  }
+  showScreen(Screen::Queue, why);
+}
+
+void playQueueItem(size_t i) {
+  if (i >= queueCount) return;
+  const QueueItem& q = queueItems[i];
+  Serial.printf("EV queue: play %s\n", q.title);
+  strlcpy(mediaOp, "play_item", sizeof(mediaOp));
+  if (connected && phoneHello) {
+    JsonDocument doc;
+    doc["t"] = "media_cmd";
+    doc["op"] = "play_item";
+    doc["qid"] = q.qid;
+    mediaCmdId = sendTracked(doc, false);
+    mediaAsked = true;
+  } else {
+    showMediaError("no phone");
+  }
+  showScreen(Screen::Music, "queue");
+}
+
+// Queue: 4 songs a screen, each with its title and artist; the one playing now in yellow
+// with a bar on its left. Tap one to play it; swipe up and down for more.
+void renderQueue() {
+  screen.fillSprite(kBlack);
+  drawHeader(true, "Queue");
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextDatum(TL_DATUM);
+  screen.setTextColor(kWhite, kBlack);
+  if (queueUi != QueueUi::Ready || queueCount == 0) {
+    char line[48];
+    if (queueUi == QueueUi::Loading || queueUi == QueueUi::Idle) {
+      strlcpy(line, "Asking the phone...", sizeof(line));
+    } else if (queueUi == QueueUi::Failed) {
+      snprintf(line, sizeof(line), "Not sent: %s", queueErr);
+    } else if (media.app[0]) {
+      snprintf(line, sizeof(line), "No queue from %s", media.app);
+    } else {
+      strlcpy(line, "No queue", sizeof(line));
+    }
+    drawWrapped(line, 8, kListAreaTop + 12, 224, 26, 3);
+    return;
+  }
+  queueFirst = vw::scrollList(queueFirst, queueCount, kListVisible, 0);
+  for (size_t row = 0; row < kListVisible && queueFirst + row < queueCount; row++) {
+    const QueueItem& q = queueItems[queueFirst + row];
+    const bool now = q.qid == queueCur;
+    const int y = kListAreaTop + static_cast<int>(row) * kListRowH;
+    if (row > 0) screen.drawFastHLine(0, y, 232, kGrey);
+    const int x = now ? 16 : 8;
+    if (now) screen.fillRect(4, y + 6, 5, kListRowH - 12, kYellow);
+    screen.setFreeFont(&FreeSansBold12pt7b);
+    screen.setTextColor(now ? kYellow : kWhite, kBlack);
+    drawWrapped(q.title, x, y + 3, 230 - x, 24, 1);
+    screen.setFreeFont(&FreeSansBold9pt7b);
+    screen.setTextColor(now ? kYellow : kGrey, kBlack);
+    drawWrapped(q.artist, x, y + 28, 230 - x, 18, 1);
+  }
+  drawScrollbar(queueFirst, kListVisible, queueCount, kListAreaTop, 238);
+}
+
+// The width of the widest word of text in the current font.
+int widestWord(const char* text) {
+  char word[64];
+  int widest = 0;
+  for (const char* p = text; *p;) {
+    while (*p == ' ') p++;
+    size_t n = 0;
+    while (p[n] && p[n] != ' ') n++;
+    if (n == 0) break;
+    const size_t k = n < sizeof(word) - 1 ? n : sizeof(word) - 1;
+    memcpy(word, p, k);
+    word[k] = '\0';
+    const int w = screen.textWidth(word);
+    if (w > widest) widest = w;
+    p += n;
+  }
+  return widest;
+}
+
+// Music: the album art, title, artist and app; a progress bar with the time; four
+// buttons. The volume button turns the row into volume buttons, and the bar into the volume.
+void renderMusic() {
+  screen.fillSprite(kBlack);
+  drawHeader(false, "Music");
+  musicDrawnSecond = millis() / 1000;
+  const bool phone = connected && phoneHello && media.known;
+  const bool showArt = phone && media.active && art.has && art.px && strcmp(artKey, media.art) == 0;
+  if (showArt) {
+    screen.pushImage(vw::kArtX, vw::kArtY, vw::kArtSide, vw::kArtSide, art.px);
+  } else {
+    drawNoArt();
+  }
+  const int tx = vw::kArtX + vw::kArtSide + 8, tw = 236 - tx;
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextDatum(TL_DATUM);
+  screen.setTextColor(kWhite, kBlack);
+  if (!phone) {
+    drawWrapped(connected && phoneHello ? "Waiting for the phone app" : "Waiting for the phone", tx, 52, tw, 25, 4);
+  } else if (!media.access) {
+    drawWrapped("Allow notification access in the app", tx, 50, tw, 25, 4);
+  } else if (!media.active) {
+    drawWrapped("Nothing playing", tx, 52, tw, 25, 3);
+  } else {
+    // A word too wide for the column would be split mid-word: then the smaller font, 3 lines.
+    const char* title = media.title[0] ? media.title : "(no title)";
+    if (widestWord(title) > tw) {
+      screen.setFreeFont(&FreeSansBold9pt7b);
+      drawWrapped(title, tx, 50, tw, 17, 3);
+    } else {
+      drawWrapped(title, tx, 50, tw, 25, 2);
+    }
+    screen.setFreeFont(&FreeSansBold9pt7b);  // the column is narrow: smaller, so names fit
+    screen.setTextColor(kYellow, kBlack);
+    drawWrapped(media.artist, tx, 102, tw, 20, 1);
+    screen.setTextColor(kGrey, kBlack);
+    drawWrapped(media.app, tx, 126, tw, 20, 1);
+    screen.setFreeFont(&FreeSansBold12pt7b);
+  }
+  // The bar and the line below it: the song's time, or the volume.
+  const int bx = 8, bw = 224, by = vw::kMusicBarY, bh = vw::kMusicBarH;
+  const int textY = by + bh + 4;
+  char left[40] = "", right[16] = "";
+  int fill = -1;  // 0..bw; -1: no bar
+  uint16_t fillColor = kWhite;
+  if (musicVolume) {
+    if (media.known) {
+      fill = media.muted ? 0 : bw * media.vol / 100;
+      fillColor = kYellow;
+      if (media.muted) {
+        strlcpy(left, "Muted", sizeof(left));
+      } else {
+        snprintf(left, sizeof(left), "Volume %d%%", media.vol);
+      }
+    }
+  } else if (phone && media.active) {
+    const int64_t pos = vw::trackPosition(media.pos, media.posAt, millis(), media.playing, media.dur);
+    vw::formatTrackTime(pos, left, sizeof(left));
+    if (media.dur > 0) {
+      vw::formatTrackTime(media.dur, right, sizeof(right));
+      fill = pos > 0 ? static_cast<int>(static_cast<int64_t>(bw) * pos / media.dur) : 0;
+    }
+  }
+  if (fill >= 0) {
+    screen.drawRect(bx, by, bw, bh, kGrey);
+    if (fill > 0) screen.fillRect(bx, by, fill, bh, fillColor);
+  }
+  if (mediaErrUntil) {
+    snprintf(left, sizeof(left), "Not sent: %s", mediaErr);
+    right[0] = '\0';
+  }
+  screen.setTextColor(mediaErrUntil ? kYellow : kWhite, kBlack);
+  if (mediaErrUntil) screen.setFreeFont(&FreeSansBold9pt7b);  // "Not sent: update the app" fits
+  screen.drawString(left, bx, textY + (mediaErrUntil ? 4 : 0));
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  if (right[0]) {
+    screen.setTextDatum(TR_DATUM);
+    screen.drawString(right, bx + bw, textY);
+    screen.setTextDatum(TL_DATUM);
+  }
+  for (int i = 0; i < 4; i++) drawMusicButton(i);
+}
+
+// ---- Steps ------------------------------------------------------------------------
+
+void setupSteps() {
+  stepPrefs.begin("steps", false);
+  stepGoal = stepPrefs.getUInt("goal", 10000);
+  stepDayCount = stepPrefs.getUInt("count", 0);
+  if (stepDayCount > vw::kStepDays ||
+      stepPrefs.getBytes("days", stepDays, sizeof(stepDays)) != stepDayCount * sizeof(vw::StepDay)) {
+    stepDayCount = 0;
+  }
+  for (StepSent& e : stepSent) e = {INT32_MIN, -1};
+  stepsOk = bma.begin(Wire, BMA4XX_I2C_ADDR_SDO_HIGH, kPinI2cSda, kPinI2cScl) &&
+            bma.configAccelerometer(OperationMode::NORMAL, AccelFullScaleRange::FS_2G, 100.0f,
+                                    AccelBandwidth::OSR2_AVG2, AccelPerfMode::CIC_AVG_MODE) &&
+            bma.enableStepCounter(true, 1, false);
+  // The counter may still hold steps from before a restart: those were counted already.
+  if (stepsOk) stepCounterLast = bma.getStepCount();
+  Serial.printf("EV steps: sensor %s, %u days from flash, goal %lu\n", stepsOk ? "BMA423 ok" : "not found",
+                static_cast<unsigned>(stepDayCount), static_cast<unsigned long>(stepGoal));
+}
+
+void saveSteps() {
+  stepPrefs.putBytes("days", stepDays, stepDayCount * sizeof(vw::StepDay));
+  stepPrefs.putUInt("count", stepDayCount);
+  stepsChanged = false;
+  stepsSavedAt = millis();
+}
+
+const vw::StepDay* stepsDay(int32_t day) {
+  for (size_t i = 0; i < stepDayCount; i++) {
+    if (stepDays[i].day == day) return &stepDays[i];
+  }
+  return nullptr;
+}
+
+uint32_t stepsToday() {
+  if (!timeKnown) return 0;
+  const vw::StepDay* d = stepsDay(vw::localDay(nowEpoch(), tzOffsetMin));
+  return d ? vw::dayTotal(*d) : 0;
+}
+
+int32_t sentTotal(int32_t day) {
+  for (const StepSent& e : stepSent) {
+    if (e.day == day) return e.total;
+  }
+  return -1;
+}
+
+void markSent(int32_t day, int32_t total) {
+  StepSent* slot = &stepSent[0];
+  for (StepSent& e : stepSent) {
+    if (e.day == day) {
+      slot = &e;
+      break;
+    }
+    if (e.day < slot->day) slot = &e;  // reuse the oldest
+  }
+  *slot = {day, total};
+}
+
+void onStepsAck(bool ok, const char* err) {
+  stepsAsked = false;
+  if (ok) {
+    markSent(stepsAskDay, stepsAskTotal);
+  } else if (strcmp(err, "unknown_type") == 0) {
+    stepsUnsupported = true;  // until the next connect
+  } else {
+    stepsRetryAt = millis() + 60000;
+  }
+}
+
+void sendStepDay(const vw::StepDay& d) {
+  JsonDocument doc;
+  doc["t"] = "steps";
+  char date[12];
+  vw::formatDay(d.day, date, sizeof(date));
+  doc["date"] = date;
+  JsonArray hours = doc["hours"].to<JsonArray>();
+  for (uint16_t h : d.hours) hours.add(h);
+  doc["total"] = vw::dayTotal(d);
+  stepsAskId = sendTracked(doc, false);
+  stepsAsked = true;
+  stepsAskDay = d.day;
+  stepsAskTotal = static_cast<int32_t>(vw::dayTotal(d));
+  stepsSentAt = millis();
+}
+
+void runSteps() {
+  static uint32_t lastRead = 0;
+  if (!stepsOk || millis() - lastRead < 1000) return;
+  lastRead = millis();
+  const uint32_t counter = bma.getStepCount();
+  const uint32_t n = vw::stepDelta(stepCounterLast, counter);
+  stepCounterLast = counter;
+  if (n > 0 || (stepsUnplaced > 0 && timeKnown)) {
+    if (timeKnown) {
+      const int64_t now = nowEpoch();
+      vw::addSteps(stepDays, stepDayCount, vw::localDay(now, tzOffsetMin), vw::localHour(now, tzOffsetMin),
+                   n + stepsUnplaced);
+      stepsUnplaced = 0;
+      stepsChanged = true;
+      if (currentScreen == Screen::Steps) dirty = true;
+    } else {
+      stepsUnplaced += n;
+    }
+  }
+  // Flash: every 5 minutes while walking, and at each new hour.
+  const int hour = timeKnown ? vw::localHour(nowEpoch(), tzOffsetMin) : -1;
+  if (stepsChanged && (millis() - stepsSavedAt > 5 * 60000UL || hour != stepsSavedHour)) {
+    saveSteps();
+    stepsSavedHour = hour;
+  }
+  if (!connected || !phoneHello || stepsAsked || stepsUnsupported) return;
+  if (static_cast<int32_t>(millis() - stepsRetryAt) < 0) return;
+  for (size_t i = 0; i < stepDayCount; i++) {
+    const vw::StepDay& d = stepDays[i];
+    const int32_t sent = sentTotal(d.day);
+    if (sent == static_cast<int32_t>(vw::dayTotal(d))) continue;
+    // Today changes all the time: once a minute is enough.
+    if (i == stepDayCount - 1 && sent >= 0 && millis() - stepsSentAt < 60000) continue;
+    return sendStepDay(d);
+  }
+}
+
+// Steps: today's count, what is left to the goal (from the phone), a bar, and today's hours.
+void renderSteps() {
+  screen.fillSprite(kBlack);
+  drawHeader(false, "Steps");
+  screen.setTextDatum(TL_DATUM);
+  if (!stepsOk) {
+    screen.setFreeFont(&FreeSansBold12pt7b);
+    screen.setTextColor(kWhite, kBlack);
+    screen.drawString("No step sensor", 8, kListAreaTop + 12);
+    return;
+  }
+  // Today by hour (the demo's, after serial D).
+  const vw::StepDay* d = demoStepsOn ? &demoSteps
+                                     : (timeKnown ? stepsDay(vw::localDay(nowEpoch(), tzOffsetMin)) : nullptr);
+  const uint32_t today = d ? vw::dayTotal(*d) : 0;
+  char num[16], line[40];
+  vw::formatThousands(today, num, sizeof(num));
+  screen.setFreeFont(&FreeSansBold24pt7b);
+  screen.setTextColor(kWhite, kBlack);
+  screen.setTextDatum(TC_DATUM);
+  screen.drawString(num, 120, 52);
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  const bool reached = today >= stepGoal;
+  if (!timeKnown) {
+    strlcpy(line, "Waiting for the time", sizeof(line));
+  } else if (reached) {
+    strlcpy(line, "Goal reached!", sizeof(line));
+  } else {
+    vw::formatThousands(stepGoal - today, num, sizeof(num));
+    snprintf(line, sizeof(line), "%s to go", num);
+  }
+  screen.setTextColor(reached ? kYellow : kWhite, kBlack);
+  screen.drawString(line, 120, 100);
+  screen.setTextDatum(TL_DATUM);
+  const int bx = 8, bw = 224, by = 128, bh = 10;
+  screen.drawRect(bx, by, bw, bh, kGrey);
+  const uint32_t fill = stepGoal ? (today >= stepGoal ? bw : bw * today / stepGoal) : 0;
+  if (fill > 0) screen.fillRect(bx, by, static_cast<int>(fill), bh, reached ? kYellow : kWhite);
+  screen.setFreeFont(&FreeSansBold9pt7b);
+  screen.setTextColor(kGrey, kBlack);
+  vw::formatThousands(stepGoal, num, sizeof(num));
+  snprintf(line, sizeof(line), "Goal %s", num);
+  screen.drawString(line, bx, by + bh + 4);
+  // 24 bars, the current hour in yellow.
+  const int nowHour = timeKnown ? vw::localHour(nowEpoch(), tzOffsetMin) : -1;
+  const int cy = 166, ch = 54, cw = 9;
+  uint32_t most = 100;
+  if (d) {
+    for (uint16_t h : d->hours) most = h > most ? h : most;
+  }
+  screen.drawFastHLine(bx, cy + ch, 24 * cw, kGrey);
+  for (int h = 0; h < 24; h++) {
+    const uint32_t v = d ? d->hours[h] : 0;
+    const int bar = static_cast<int>(ch * v / most);
+    if (bar > 0) screen.fillRect(bx + h * cw, cy + ch - bar, cw - 2, bar, h == nowHour ? kYellow : kWhite);
+  }
+  const char* labels[] = {"0", "6", "12", "18"};
+  for (int k = 0; k < 4; k++) screen.drawString(labels[k], bx + k * 6 * cw, cy + ch + 3);
+}
+
+// The app a screen belongs to, for the drawer's highlight.
+Screen appOf(Screen s) {
+  switch (s) {
+    case Screen::Light: return Screen::Venture;
+    case Screen::Hours: return Screen::Weather;
+    case Screen::Notif: return Screen::Notifs;
+    case Screen::Camera: return Screen::Cameras;
+    case Screen::Queue: return Screen::Music;
+    default: return s;
+  }
+}
+
+// The drawer over the left of the current screen: one row per app (no header: 7 apps
+// fill the screen).
+// The open app has a yellow frame (not color alone: also a bar on its left).
+void drawDrawer() {
+  screen.fillRect(0, 0, vw::kDrawerW, 240, kBlack);
+  screen.fillRect(vw::kDrawerW, 0, 3, 240, kWhite);
+  screen.setFreeFont(&FreeSansBold12pt7b);
+  screen.setTextDatum(TL_DATUM);
+  const Screen open = appOf(currentScreen);
+  for (size_t i = 0; i < kAppCount; i++) {
+    const int y = vw::kDrawerRowsTop + static_cast<int>(i) * vw::kDrawerRowH;
+    if (kApps[i].screen == open) {
+      for (int k = 0; k < 3; k++) screen.drawRect(k, y + k, vw::kDrawerW - 2 * k, vw::kDrawerRowH - 2 * k, kYellow);
+      screen.fillRect(8, y + 8, 5, vw::kDrawerRowH - 16, kYellow);
+    } else if (i > 0) {
+      screen.drawFastHLine(0, y, vw::kDrawerW, kGrey);
+    }
+    screen.setTextColor(kApps[i].screen == open ? kYellow : kWhite, kBlack);
+    screen.drawString(kApps[i].name, 20, y + 5);
+  }
 }
 
 void render() {
-  if (currentScreen == Screen::Clock) {
-    renderClock();
-  } else if (currentScreen == Screen::Light) {
-    renderLight();
-  } else {
-    renderVenture();
+  switch (currentScreen) {
+    case Screen::Clock: renderClock(); break;
+    case Screen::Light: renderLight(); break;
+    case Screen::Weather: renderWeather(); break;
+    case Screen::Hours: renderHours(); break;
+    case Screen::Notifs: renderNotifs(); break;
+    case Screen::Notif: renderNotif(); break;
+    case Screen::Cameras: renderCameras(); break;
+    case Screen::Camera: renderCamera(); break;
+    case Screen::Find: renderFind(); break;
+    case Screen::Music: renderMusic(); break;
+    case Screen::Queue: renderQueue(); break;
+    case Screen::Steps: renderSteps(); break;
+    default: renderVenture(); break;
   }
+  if (drawerOpen) drawDrawer();
+  screen.pushSprite(0, 0);
+  dirty = false;
 }
 
 // ---- Serial console -----------------------------------------------------------
@@ -1118,7 +2559,15 @@ void render() {
 // dump takes well under a second at 115200 baud (loop() is blocked meanwhile).
 void dumpScreen() {
   static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const auto* px = static_cast<const uint8_t*>(screen.getPointer());
+  // A 16-bit screen is sent as RGB332 too, so pictures lose colors in screenshots only.
+  const bool deep = screen.getColorDepth() == 16;
+  const auto* px8 = static_cast<const uint8_t*>(screen.getPointer());
+  const auto* px16 = static_cast<const uint16_t*>(screen.getPointer());
+  auto pixel = [&](size_t i) -> uint8_t {
+    if (!deep) return px8[i];
+    const uint16_t c = static_cast<uint16_t>((px16[i] << 8) | (px16[i] >> 8));  // stored byte-swapped
+    return static_cast<uint8_t>(((c & 0xE000) >> 8) | ((c & 0x0700) >> 6) | ((c & 0x0018) >> 3));
+  };
   const size_t total = 240 * 240;
   Serial.printf("#SHOT 240 240 rgb332-rle %u\n", static_cast<unsigned>(total));
   char out[80];
@@ -1145,9 +2594,10 @@ void dumpScreen() {
   };
   for (size_t i = 0; i < total;) {
     size_t run = 1;
-    while (i + run < total && run < 255 && px[i + run] == px[i]) run++;
+    const uint8_t v = pixel(i);
+    while (i + run < total && run < 255 && pixel(i + run) == v) run++;
     put(static_cast<uint8_t>(run));
-    put(px[i]);
+    put(v);
     i += run;
   }
   flush3(true);
@@ -1162,6 +2612,9 @@ void printStatus() {
   Serial.printf("EV status: %s, connected=%d hello=%d mtu=%u lights=%u notifs=%u bat=%d touch=%d locked=%d\n", deviceName, connected,
                 phoneHello, mtu, static_cast<unsigned>(entityCount), static_cast<unsigned>(notifCount),
                 batteryPercent(), touchOk, screenLocked);
+  Serial.printf("EV steps: sensor %s, counter %lu, today %lu, goal %lu, %u days kept\n", stepsOk ? "ok" : "missing",
+                static_cast<unsigned long>(stepCounterLast), static_cast<unsigned long>(stepsToday()),
+                static_cast<unsigned long>(stepGoal), static_cast<unsigned>(stepDayCount));
 }
 
 // Serial "D [epoch tz_min]": feeds sample messages through handleMessage() as if
@@ -1171,7 +2624,7 @@ void loadDemo(const char* args) {
   static uint16_t demoId = 60000;
   long long epoch = 0;
   int tz = 0;
-  char msg[300];
+  static char msg[4096];
   auto feed = [&](const char* json) {
     const int n = snprintf(msg, sizeof(msg), json, demoId++);
     handleMessage(msg, static_cast<size_t>(n));
@@ -1191,10 +2644,105 @@ void loadDemo(const char* args) {
   feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"lock.front_door\",\"on\":true,\"st\":\"locked\"}");
   feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"switch.coffee_maker\",\"on\":false}");
   feed("{\"t\":\"state\",\"id\":%u,\"eid\":\"light.porch\",\"on\":true}");
-  feed("{\"t\":\"notify\",\"id\":%u,\"title\":\"Washer\",\"body\":\"Cycle finished\",\"prio\":0,\"tag\":\"washer\"}");
-  feed("{\"t\":\"notify\",\"id\":%u,\"title\":\"Front door opened\",\"body\":\"Someone opened the front door\",\"prio\":0,\"tag\":\"door\"}");
+  // Notifications 8 and 2 minutes before the demo time (ts 1 without one).
+  const long long ts = epoch > 0 ? epoch - 480 : 1;
+  int len = snprintf(msg, sizeof(msg),
+                     "{\"t\":\"notify\",\"id\":%u,\"title\":\"Washer\",\"body\":\"Cycle finished\",\"prio\":0,"
+                     "\"tag\":\"washer\",\"ts\":%lld}",
+                     demoId++, ts);
+  handleMessage(msg, static_cast<size_t>(len));
+  len = snprintf(msg, sizeof(msg),
+                 "{\"t\":\"notify\",\"id\":%u,\"title\":\"Front door opened\",\"body\":\"Someone opened the "
+                 "front door while the alarm was set to Away. The hallway camera saw one person. The door closed "
+                 "again after 40 seconds and is now locked. Open Home Assistant for the camera clip.\",\"prio\":0,"
+                 "\"tag\":\"door\",\"ts\":%lld}",
+                 demoId++, epoch > 0 ? epoch - 120 : 1);
+  handleMessage(msg, static_cast<size_t>(len));
   feed("{\"t\":\"weather\",\"id\":%u,\"cond\":\"Partly cloudy\",\"temp\":21,\"unit\":\"C\",\"days\":["
-       "{\"d\":\"Today\",\"cond\":\"Rain\",\"hi\":24,\"lo\":15},{\"d\":\"Wed\",\"cond\":\"Storms, rain\",\"hi\":20,\"lo\":-3}]}");
+       "{\"d\":\"Today\",\"cond\":\"Rain\",\"hi\":24,\"lo\":15,\"pop\":80},"
+       "{\"d\":\"Wed\",\"cond\":\"Storms, rain\",\"hi\":20,\"lo\":-3,\"pop\":60},"
+       "{\"d\":\"Thu\",\"cond\":\"Sleet\",\"hi\":2,\"lo\":-4,\"pop\":30},"
+       "{\"d\":\"Fri\",\"cond\":\"Sunny\",\"hi\":8,\"lo\":-2},"
+       "{\"d\":\"Sat\",\"cond\":\"Partly cloudy\",\"hi\":10,\"lo\":1},"
+       "{\"d\":\"Sun\",\"cond\":\"Heavy rain\",\"hi\":12,\"lo\":6,\"pop\":90},"
+       "{\"d\":\"Mon\",\"cond\":\"Cloudy\",\"hi\":11,\"lo\":5,\"pop\":10}]}");
+  // Hours for today (from 14:00) and Wednesday; the other days have none.
+  static const char* const kConds[] = {"Rain", "Heavy rain", "Cloudy", "Partly cloudy", "Clear"};
+  for (int day = 0; day < 2; day++) {
+    int n = snprintf(msg, sizeof(msg), "{\"t\":\"hourly\",\"id\":%u,\"day\":%d,\"hours\":[", demoId++, day);
+    for (int h = day == 0 ? 14 : 0; h < 24; h++) {
+      n += snprintf(msg + n, sizeof(msg) - n, "%s{\"h\":%d,\"cond\":\"%s\",\"temp\":%d,\"pop\":%d}",
+                    msg[n - 1] == '[' ? "" : ",", h, kConds[(h + day) % 5], 18 - (h % 12), (h * 7 + day * 30) % 100);
+    }
+    n += snprintf(msg + n, sizeof(msg) - n, "]}");
+    handleMessage(msg, static_cast<size_t>(n));
+  }
+  // Cameras with test patterns instead of pictures (no phone needed).
+  feed("{\"t\":\"cameras\",\"id\":%u,\"items\":[{\"eid\":\"camera.front_door\",\"name\":\"Front door\"},"
+       "{\"eid\":\"camera.driveway\",\"name\":\"Driveway\"},{\"eid\":\"camera.back_yard\",\"name\":\"Back yard\"}]}");
+  if (camerasOk) {
+    auto pattern = [](uint16_t* px, int w, int h, int k) {
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          const uint8_t r = static_cast<uint8_t>((x * 255 / w + k * 80) & 0xFF), g = static_cast<uint8_t>(y * 255 / h);
+          const uint8_t b = static_cast<uint8_t>(((x / 16 + y / 16) % 2) ? 200 : 40);
+          px[y * w + x] = static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+        }
+      }
+    };
+    for (size_t i = 0; i + 1 < camCount; i++) {  // the last one stays without a picture
+      Picture& t = cams[i].thumb;
+      if (!t.px) t.px = static_cast<uint16_t*>(ps_malloc(vw::kThumbW * vw::kThumbH * 2));
+      if (!t.px) break;
+      pattern(t.px, vw::kThumbW, vw::kThumbH, static_cast<int>(i));
+      t.has = true;
+      t.ts = epoch > 0 ? epoch - 60 : 0;
+      t.state = PicState::Idle;
+    }
+    if (camCount > 0) {
+      strlcpy(fullEid, cams[0].eid, sizeof(fullEid));
+      pattern(full.px, vw::kFullSide, vw::kFullSide, 0);
+      full.has = true;
+      full.ts = epoch > 0 ? epoch - 30 : 0;
+      full.state = PicState::Idle;
+    }
+    // A real JPEG for the first camera, through the "img" path (base64, decode).
+    const int n = snprintf(msg, sizeof(msg),
+                           "{\"t\":\"img\",\"id\":%u,\"eid\":\"camera.front_door\",\"w\":112,\"h\":63,"
+                           "\"part\":0,\"parts\":1,\"ts\":%lld,\"data\":\"%s\"}",
+                           demoId++, epoch > 0 ? epoch - 60 : 0LL, kDemoThumbB64);
+    if (n > 0 && n < static_cast<int>(sizeof(msg))) handleMessage(msg, static_cast<size_t>(n));
+  }
+  // A song, with made-up album art (the phone would send a JPEG).
+  feed("{\"t\":\"media\",\"id\":%u,\"active\":true,\"access\":true,\"app\":\"Music\","
+       "\"title\":\"Demo song with a longer title\",\"artist\":\"Demo artist\",\"playing\":true,"
+       "\"pos\":61000,\"dur\":215000,\"vol\":40,\"muted\":false,\"art\":\"demo\"}");
+  if (camerasOk) {
+    if (!art.px) art.px = static_cast<uint16_t*>(ps_malloc(vw::kArtSide * vw::kArtSide * 2));
+    if (art.px) {
+      for (int y = 0; y < vw::kArtSide; y++) {
+        for (int x = 0; x < vw::kArtSide; x++) {
+          const bool ring = abs((x - 48) * (x - 48) + (y - 48) * (y - 48) - 900) < 200;
+          const uint8_t r = static_cast<uint8_t>(ring ? 255 : 40 + x * 2), g = static_cast<uint8_t>(ring ? 220 : 20);
+          const uint8_t b = static_cast<uint8_t>(ring ? 0 : 80 + y);
+          art.px[y * vw::kArtSide + x] = static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+        }
+      }
+      art.has = true;
+      art.state = PicState::Idle;
+      strlcpy(artKey, "demo", sizeof(artKey));
+    }
+  }
+  // Today's steps up to now, for the Steps screen only: not counted, saved or sent.
+  if (timeKnown) {
+    const int64_t now = nowEpoch();
+    const int32_t day = vw::localDay(now, tzOffsetMin);
+    const int hourNow = vw::localHour(now, tzOffsetMin);
+    const uint16_t pattern[24] = {0, 0, 0, 0, 0, 0, 0, 350, 1200, 640, 210, 380, 1500, 420, 260, 300, 900, 1700, 600, 400, 250, 120, 40, 0};
+    demoSteps.day = day;
+    for (int h = 0; h < 24; h++) demoSteps.hours[h] = h <= hourNow ? pattern[h] : 0;
+    demoStepsOn = true;
+  }
   Serial.println("EV demo loaded");
 }
 
@@ -1241,24 +2789,173 @@ void handleSerial() {
                 "serial");  // tap the selected row
     } else if (serialLine == "w") {
       onGesture(vw::Gesture::SwipeLeft, 200, 120, "serial");
+    } else if (serialLine == "m") {
+      if (!screenLocked) setDrawer(!drawerOpen, "serial");
     } else if (serialLine == "d") {
       onButtonPress("serial");  // like a double press
       onButtonPress("serial");
     } else if (serialLine == "h") {
-      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (lock/unlock), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, T x y = tap at, H x y = long touch at, w = swipe sideways, d = double press, s = screenshot, i = status");
+      Serial.println("EV commands: t = toggle selected item, b = button press, n = long press (lock/unlock), r = touch chip registers, D [epoch tz] = demo data, u/v = swipe up/down, p = tap control, T x y = tap at, H x y = long touch at, w = swipe sideways, d = double press, m = menu (drawer), s = screenshot, i = status");
     }
     serialLine = "";
   }
 }
 
-void switchScreen(const char* why) {
-  // From the light screen, anything that switches goes back to the list.
-  currentScreen = currentScreen == Screen::Clock ? Screen::Venture
-                  : currentScreen == Screen::Light ? Screen::Venture
-                                                   : Screen::Clock;
-  if (currentScreen == Screen::Venture) unseenNotification = false;
-  Serial.printf("EV %s: %s screen\n", why, currentScreen == Screen::Clock ? "clock" : "venture");
+const char* screenName(Screen s) {
+  switch (s) {
+    case Screen::Clock: return "clock";
+    case Screen::Venture: return "venture";
+    case Screen::Light: return "light";
+    case Screen::Weather: return "weather";
+    case Screen::Hours: return "hours";
+    case Screen::Notifs: return "notifications";
+    case Screen::Notif: return "notification";
+    case Screen::Cameras: return "cameras";
+    case Screen::Camera: return "camera";
+    case Screen::Find: return "find phone";
+    case Screen::Music: return "music";
+    case Screen::Queue: return "queue";
+    case Screen::Steps: return "steps";
+  }
+  return "?";
+}
+
+// A notification that was read is cleared from the watch when its screen is left
+// (back, a swipe, a double press). Locking doesn't leave it.
+void clearReadNotif() {
+  size_t w = 0;
+  for (size_t r = 0; r < notifCount; r++) {
+    if (notifs[r].seq == notifOpenSeq) {
+      Serial.printf("EV notification read, cleared: %s\n", notifs[r].title);
+      continue;
+    }
+    if (w != r) notifs[w] = notifs[r];
+    w++;
+  }
+  notifCount = w;
+  notifOpenSeq = 0;
+}
+
+void showScreen(Screen to, const char* why) {
+  if (currentScreen == Screen::Notif && to != Screen::Notif) clearReadNotif();
+  currentScreen = to;
+  drawerOpen = false;
+  if (to == Screen::Venture || to == Screen::Notifs || to == Screen::Notif) unseenNotification = false;
+  Serial.printf("EV %s: %s screen\n", why, screenName(to));
   dirty = true;
+}
+
+// A double press or a sideways swipe: a screen opened from an app goes back to it;
+// the clock opens the Venture screen; any other app goes back to the clock.
+void switchScreen(const char* why) {
+  switch (currentScreen) {
+    case Screen::Light:
+    case Screen::Clock: showScreen(Screen::Venture, why); break;
+    case Screen::Hours: showScreen(Screen::Weather, why); break;
+    case Screen::Notif: showScreen(notifReturn, why); break;
+    case Screen::Camera: showScreen(Screen::Cameras, why); break;
+    case Screen::Queue: showScreen(Screen::Music, why); break;
+    default: showScreen(Screen::Clock, why); break;
+  }
+}
+
+void setDrawer(bool open, const char* why) {
+  if (drawerOpen == open) return;
+  drawerOpen = open;
+  Serial.printf("EV %s: drawer %s\n", why, open ? "open" : "closed");
+  dirty = true;
+}
+
+void openApp(Screen app, const char* why) {
+  if (app == Screen::Weather) weatherFirst = 0;
+  if (app == Screen::Notifs) notifsFirst = 0;
+  if (app == Screen::Cameras) camFirst = 0;
+  if (app == Screen::Music) musicVolume = false;
+  showScreen(app, why);
+  if (app == Screen::Cameras) wantStaleThumbs();
+}
+
+// ---- Picture requests: one at a time ---------------------------------------------
+
+void wantPicture(Picture& p) {
+  p.state = connected && phoneHello ? PicState::Wanted : PicState::NoPhone;
+  dirty = true;
+}
+
+// List pictures that are missing or more than kThumbStaleS old.
+void wantStaleThumbs() {
+  const int64_t now = nowEpoch();
+  for (size_t i = 0; i < camCount; i++) {
+    Picture& p = cams[i].thumb;
+    if (p.state == PicState::Wanted || p.state == PicState::Loading) continue;
+    if (!p.has || (now > 0 && p.ts > 0 && now - p.ts > kThumbStaleS)) wantPicture(p);
+  }
+}
+
+void openCamera(size_t i) {
+  if (i >= camCount) return;
+  camOpen = i;
+  if (strcmp(fullEid, cams[i].eid) != 0) {
+    strlcpy(fullEid, cams[i].eid, sizeof(fullEid));
+    full.has = false;  // the buffer holds another camera
+  }
+  wantPicture(full);
+  showScreen(Screen::Camera, "camera");
+}
+
+void sendSnap(const char* eid, int w, int h, Picture& p) {
+  JsonDocument doc;
+  doc["t"] = "snap";
+  doc["eid"] = eid;
+  doc["w"] = w;
+  doc["h"] = h;
+  snapId = sendTracked(doc, false);
+  snapBusy = true;
+  snapAt = millis();
+  snapW = w;
+  snapH = h;
+  strlcpy(snapEid, eid, sizeof(snapEid));
+  p.state = PicState::Loading;
+  dirty = true;
+}
+
+void runCameras() {
+  if (snapBusy && millis() - snapAt > kSnapTimeoutMs) onSnapFailed("no picture in 20 s");
+  if (snapBusy || !connected || !phoneHello || !jpg) return;
+  if (currentScreen == Screen::Music) {
+    // The art of another song than the one shown (or none yet): ask for the current one.
+    if (media.active && media.art[0] && strcmp(artKey, media.art) != 0 && art.state != PicState::Loading) {
+      strlcpy(artKey, media.art, sizeof(artKey));
+      art.has = false;
+      return sendSnap(kArtEid, vw::kArtSide, vw::kArtSide, art);
+    }
+    if (art.state == PicState::Wanted) return sendSnap(kArtEid, vw::kArtSide, vw::kArtSide, art);
+  }
+  if (camCount == 0) return;
+  if (currentScreen == Screen::Camera && full.state == PicState::Wanted && fullEid[0]) {
+    return sendSnap(fullEid, vw::kFullSide, vw::kFullSide, full);
+  }
+  for (size_t k = 0; k < camCount; k++) {  // the ones on screen first
+    const size_t i = (camFirst + k) % camCount;
+    if (cams[i].thumb.state == PicState::Wanted) {
+      return sendSnap(cams[i].eid, vw::kThumbW, vw::kThumbH, cams[i].thumb);
+    }
+  }
+}
+
+void openNotif(size_t i, Screen from) {
+  if (i >= notifCount) return;
+  notifOpenSeq = notifs[i].seq;
+  notifLineFirst = 0;
+  notifReturn = from;
+  showScreen(Screen::Notif, "notification");
+}
+
+void openHours(size_t day) {
+  if (day >= weatherDayCount) return;
+  hoursDay = day;
+  hoursFirst = 0;
+  showScreen(Screen::Hours, "forecast day");
 }
 
 // Locked, a double press lights the clock for wakeSeconds; nothing else reacts.
@@ -1368,6 +3065,7 @@ void setLocked(bool lock, const char* source) {
   screenLocked = lock;
   pressPending = false;
   touchDown = false;
+  drawerOpen = false;
   if (lock) {
     confirmIdx = -1;  // an unlock waiting for its second press is dropped
     displayOff();
@@ -1386,33 +3084,154 @@ void onLongPress(const char* source) {
   setLocked(!screenLocked, why);
 }
 
-// Clock screen: a tap or a sideways swipe opens the Venture screen.
-// Venture screen: swipe up for the next control, down for the previous one, tap
-// the control (bottom part) to toggle it, swipe sideways for the clock.
+// Lines the Notification screen has for the one open now (for scrolling).
+size_t notifLineCount() {
+  const Notif* n = findNotif(notifOpenSeq);
+  if (!n) return 0;
+  static NotifLine lines[kNotifMaxLines];
+  size_t titleLines = 0;
+  return layoutNotif(*n, lines, &titleLines);
+}
+
+// Swipe up shows what is below (the next page), swipe down what is above.
+void scrollScreen(int pages) {
+  switch (currentScreen) {
+    case Screen::Weather: weatherFirst = vw::scrollList(weatherFirst, weatherDayCount, kListVisible, pages); break;
+    case Screen::Hours:
+      hoursFirst = vw::scrollList(hoursFirst, weatherHourCount[hoursDay], kListVisible, pages);
+      break;
+    case Screen::Notifs: notifsFirst = vw::scrollList(notifsFirst, notifCount, kListVisible, pages); break;
+    case Screen::Cameras: camFirst = vw::scrollList(camFirst, camCount, vw::kCamVisible, pages); break;
+    case Screen::Queue: queueFirst = vw::scrollList(queueFirst, queueCount, kListVisible, pages); break;
+    case Screen::Notif:
+      notifLineFirst = vw::scrollList(notifLineFirst, notifLineCount(), kNotifVisible, pages, 2);
+      break;
+    default: return;
+  }
+  dirty = true;
+}
+
+// The drawer is open: tap an app to open it; a tap beside the drawer, on its menu
+// button or a swipe to the left closes it.
+void onDrawerGesture(vw::Gesture g, int x, int y) {
+  if (g == vw::Gesture::SwipeLeft) return setDrawer(false, "swipe left");
+  if (g != vw::Gesture::Tap) return;
+  const int hit = vw::drawerHit(x, y, kAppCount);
+  if (hit == vw::kDrawerClose) return setDrawer(false, "tap");
+  if (hit >= 0) openApp(kApps[hit].screen, "drawer");
+}
+
+// Clock: the menu button opens the drawer, the weather opens the Weather app, the
+// "New: ..." line opens that notification; any other tap or a sideways swipe opens
+// the Venture screen.
+// Venture screen: the menu button, the notification line opens the newest one,
+// swipe up for the next control, down for the previous one, tap a control to
+// toggle it, swipe sideways for the clock.
+// Weather, Notifications: tap a row to open it, swipe up and down to scroll.
+// Light, Hours, Notification: the header goes back, as does a sideways swipe.
 void onGesture(vw::Gesture g, int x, int y, const char* source) {
   Serial.printf("EV %s (%s) at %d,%d\n", vw::gestureName(g), source, x, y);
   if (g == vw::Gesture::None || screenLocked) return;
   pressPending = false;
+  if (drawerOpen) return onDrawerGesture(g, x, y);
   const bool sideways = g == vw::Gesture::SwipeLeft || g == vw::Gesture::SwipeRight;
-  if (currentScreen == Screen::Clock) {
-    if (g == vw::Gesture::Tap || sideways) switchScreen(vw::gestureName(g));
-    return;
+  const bool tap = g == vw::Gesture::Tap;
+  // On a camera, sideways swipes go through the cameras; everywhere else they go back.
+  if (sideways && currentScreen == Screen::Camera && camCount > 1) {
+    const bool next = g == vw::Gesture::SwipeLeft;  // like turning a page
+    return openCamera(next ? (camOpen + 1) % camCount : (camOpen + camCount - 1) % camCount);
   }
-  if (currentScreen == Screen::Light) {
-    if (sideways) {
-      switchScreen(vw::gestureName(g));
-    } else if (g == vw::Gesture::Tap) {
-      onDetailTap(x, y);
+  if (sideways) return switchScreen(vw::gestureName(g));
+  switch (currentScreen) {
+    case Screen::Clock:
+      if (!tap) return;
+      if (vw::inMenuButton(x, y)) return setDrawer(true, "menu");
+      if (y >= clockNewTop && notifCount > 0) return openNotif(0, Screen::Clock);
+      if (weatherKnown && y >= kClockWeatherTop) return openApp(Screen::Weather, "tap on the weather");
+      return switchScreen("tap");
+    case Screen::Light:
+      if (tap) onDetailTap(x, y);
+      return;
+    case Screen::Weather:
+    case Screen::Notifs: {
+      if (!tap) return scrollScreen(g == vw::Gesture::SwipeUp ? 1 : -1);
+      if (vw::inMenuButton(x, y)) return setDrawer(true, "menu");
+      const bool weather = currentScreen == Screen::Weather;
+      const int i = vw::rowAt(y, kListAreaTop, kListRowH, weather ? weatherFirst : notifsFirst, kListVisible,
+                              weather ? weatherDayCount : notifCount);
+      if (i < 0) return;
+      if (weather) return openHours(static_cast<size_t>(i));
+      return openNotif(static_cast<size_t>(i), Screen::Notifs);
     }
-    return;
+    case Screen::Hours:
+    case Screen::Notif:
+      if (!tap) return scrollScreen(g == vw::Gesture::SwipeUp ? 1 : -1);
+      if (y < vw::kHeaderH) switchScreen("back");
+      return;
+    case Screen::Cameras: {
+      if (!tap) return scrollScreen(g == vw::Gesture::SwipeUp ? 1 : -1);
+      if (vw::inMenuButton(x, y)) return setDrawer(true, "menu");
+      const int i = vw::rowAt(y, kListAreaTop, vw::kCamRowH, camFirst, vw::kCamVisible, camCount);
+      if (i < 0) return;
+      const int rowTop = kListAreaTop + (i - static_cast<int>(camFirst)) * vw::kCamRowH;
+      if (vw::cameraRowHit(x, y - rowTop) == vw::CamHit::Refresh) {
+        Serial.printf("EV refresh %s\n", cams[i].eid);
+        wantPicture(cams[i].thumb);
+      } else {
+        openCamera(static_cast<size_t>(i));
+      }
+      return;
+    }
+    case Screen::Camera:
+      if (camCount == 0) return;
+      if (g == vw::Gesture::SwipeUp) return openCamera((camOpen + 1) % camCount);
+      if (g == vw::Gesture::SwipeDown) return openCamera((camOpen + camCount - 1) % camCount);
+      switch (vw::cameraViewHit(x, y)) {
+        case vw::CamViewHit::Back: return switchScreen("back");
+        case vw::CamViewHit::Refresh:
+          Serial.printf("EV refresh %s (full screen)\n", fullEid);
+          return wantPicture(full);
+        default: return;
+      }
+    case Screen::Music:
+      if (g == vw::Gesture::SwipeUp) return openQueue("swipe up");
+      if (!tap) return;
+      if (vw::inMenuButton(x, y)) return setDrawer(true, "menu");
+      if (y >= vw::kHeaderH && y < vw::kMusicBarY - 4) return openQueue("tap on the song");
+      onMusicButton(vw::musicButtonAt(x, y));
+      return;
+    case Screen::Queue: {
+      if (!tap) return scrollScreen(g == vw::Gesture::SwipeUp ? 1 : -1);
+      if (y < vw::kHeaderH) return switchScreen("back");
+      if (queueUi != QueueUi::Ready) return;
+      const int i = vw::rowAt(y, kListAreaTop, kListRowH, queueFirst, kListVisible, queueCount);
+      if (i < 0) return;
+      playQueueItem(static_cast<size_t>(i));
+      return;
+    }
+    case Screen::Steps:
+      if (tap && vw::inMenuButton(x, y)) return setDrawer(true, "menu");
+      return;
+    case Screen::Find:
+      if (!tap) return;
+      if (vw::inMenuButton(x, y)) return setDrawer(true, "menu");
+      if (vw::inFindButton(y)) {
+        const bool ringing = findUi == FindUi::Ringing || findUi == FindUi::Stopping;
+        sendFind(!ringing);
+      }
+      return;
+    case Screen::Venture:
+      break;
   }
-  if (sideways) {
-    switchScreen(vw::gestureName(g));
-  } else if (g == vw::Gesture::SwipeUp) {
+  if (g == vw::Gesture::SwipeUp) {
     selectItem(1, "swipe up");
   } else if (g == vw::Gesture::SwipeDown) {
     selectItem(-1, "swipe down");
-  } else if (g == vw::Gesture::Tap && y >= kListTop) {
+  } else if (tap && vw::inMenuButton(x, y, kVentureHeaderH)) {
+    setDrawer(true, "menu");
+  } else if (tap && y >= kVentureHeaderH && y < kListTop) {
+    if (notifCount > 0) openNotif(0, Screen::Venture);
+  } else if (tap && y >= kListTop) {
     // Tap a row: select it, then toggle it (a locked lock still asks first).
     const size_t i = listTop + static_cast<size_t>((y - kListTop) / kRowH);
     if (i >= entityCount) return;
@@ -1485,7 +3304,7 @@ void onTouchLongPress(int x, int y, const char* source) {
   Serial.printf("EV long touch (%s) at %d,%d\n", source, x, y);
   if (screenLocked) return;
   pressPending = false;
-  if (currentScreen != Screen::Venture || y < kListTop) return;
+  if (drawerOpen || currentScreen != Screen::Venture || y < kListTop) return;
   const size_t i = listTop + static_cast<size_t>((y - kListTop) / kRowH);
   if (i >= entityCount) return;
   if (entities[i].kind != vw::Kind::Light) {
@@ -1670,8 +3489,22 @@ void setup() {
   setupTouch();
   tft.init();
   tft.setRotation(2);  // as TTGO_TWatch_Library does for the 2020 watches
-  screen.setColorDepth(8);
-  screen.createSprite(240, 240);
+  // 16-bit color (camera pictures) when PSRAM holds the buffer; 8-bit otherwise.
+  screen.setColorDepth(16);
+  if (!psramFound() || !screen.createSprite(240, 240)) {
+    screen.setColorDepth(8);
+    screen.createSprite(240, 240);
+  }
+  if (psramFound()) {
+    jpg = static_cast<uint8_t*>(ps_malloc(kJpgMax));
+    full.px = static_cast<uint16_t*>(ps_malloc(vw::kFullSide * vw::kFullSide * 2));
+    camerasOk = jpg && full.px && screen.getColorDepth() == 16;
+  }
+  TJpgDec.setJpgScale(1);
+  TJpgDec.setSwapBytes(true);  // its output is byte-swapped otherwise (checked on the watch)
+  TJpgDec.setCallback(jpgBlock);
+  Serial.printf("EV screen %d-bit, cameras %s\n", screen.getColorDepth(), camerasOk ? "on" : "off (no PSRAM)");
+  setupSteps();
   render();
   setupBle();
 }
@@ -1684,6 +3517,8 @@ void loop() {
   pollTouch();
   runButtonTimer();
   runDetailTimer();
+  runCameras();
+  runSteps();
   runVibration();
 
   static uint32_t lastInfo = 0;
@@ -1696,6 +3531,18 @@ void loop() {
     const int minute = static_cast<int>((nowEpoch() / 60) % 60);
     if (minute != lastDrawnMinute) {
       lastDrawnMinute = minute;
+      dirty = true;
+    }
+  }
+  if (currentScreen == Screen::Music && !screenLocked) {
+    const uint32_t sec = millis() / 1000;
+    if (media.playing && sec != musicDrawnSecond) dirty = true;  // the time moves on
+    if (musicPressed >= 0 && static_cast<int32_t>(millis() - musicPressedUntil) >= 0) {
+      musicPressed = -1;
+      dirty = true;
+    }
+    if (mediaErrUntil && static_cast<int32_t>(millis() - mediaErrUntil) >= 0) {
+      mediaErrUntil = 0;
       dirty = true;
     }
   }

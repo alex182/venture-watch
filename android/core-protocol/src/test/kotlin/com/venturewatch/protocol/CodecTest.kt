@@ -72,10 +72,174 @@ class CodecTest {
             """{"t":"weather","id":21,"cond":"","unit":"C","days":[]}""",
             MessageCodec.encode(Weather(21, "")).decodeToString()
         )
-        val long = Weather(22, "Lightning and heavy rain", days = List(5) { WeatherDay("Day$it", "x") })
+        val long = Weather(22, "Lightning and heavy rain", days = List(9) { WeatherDay("Day$it", "x") })
         val n = Limits.normalize(long) as Weather
         assertEquals(Limits.WEATHER_DAYS_MAX, n.days.size)
         assertTrue(n.cond.codePointCount(0, n.cond.length) <= Limits.WEATHER_COND_MAX)
+    }
+
+    @Test
+    fun hourlyWireFormatAndValidation() {
+        val msg = Hourly(
+            30,
+            day = 1,
+            hours = listOf(WeatherHour(14, "Rain", temp = 20, pop = 40), WeatherHour(15, "Partly cloudy", temp = 19))
+        )
+        assertEquals(
+            """{"t":"hourly","id":30,"day":1,"hours":[{"h":14,"cond":"Rain","temp":20,"pop":40},""" +
+                """{"h":15,"cond":"Partly cloudy","temp":19}]}""",
+            MessageCodec.encode(msg).decodeToString()
+        )
+        assertEquals(DecodeResult.Ok(msg), MessageCodec.decode(MessageCodec.encode(msg)))
+        // A full day at the longest condition still fits one message.
+        val full = Hourly(31, day = 6, hours = List(30) { WeatherHour(it % 24, "Lightning and heavy rain", -40, 100) })
+        val n = Limits.normalize(full) as Hourly
+        assertEquals(Limits.HOURS_MAX, n.hours.size)
+        assertTrue(MessageCodec.encode(full).size < Limits.MESSAGE_MAX_BYTES / 2)
+        for (bad in listOf(
+            """{"t":"hourly","id":1,"day":7,"hours":[]}""",
+            """{"t":"hourly","id":1,"day":0,"hours":[{"h":24,"cond":"x"}]}""",
+            """{"t":"hourly","id":1,"day":0,"hours":[{"h":1,"cond":"x","pop":101}]}"""
+        )) {
+            val r = MessageCodec.decode(bad.encodeToByteArray())
+            assertEquals(bad, Ack.ERR_BAD_FIELD, (r as DecodeResult.Error).err)
+        }
+    }
+
+    @Test
+    fun findPhoneWireFormat() {
+        assertEquals("""{"t":"find","id":4,"on":true}""", MessageCodec.encode(FindPhone(4, true)).decodeToString())
+        assertEquals(
+            DecodeResult.Ok(FindPhone(5, false)),
+            MessageCodec.decode("""{"t":"find","id":5,"on":false}""".encodeToByteArray())
+        )
+        val r = MessageCodec.decode("""{"t":"find","id":6}""".encodeToByteArray())
+        assertEquals(Ack.ERR_BAD_FIELD, (r as DecodeResult.Error).err)
+    }
+
+    @Test
+    fun mediaWireFormat() {
+        val m = Media(
+            7, active = true, app = "Music", title = "A song", artist = "Someone", playing = true,
+            pos = 61_000, dur = 200_000, vol = 40, art = "a1b2"
+        )
+        assertEquals(
+            """{"t":"media","id":7,"active":true,"access":true,"app":"Music","title":"A song",""" +
+                """"artist":"Someone","playing":true,"pos":61000,"dur":200000,"vol":40,"muted":false,"art":"a1b2"}""",
+            MessageCodec.encode(m).decodeToString()
+        )
+        assertEquals(DecodeResult.Ok(m), MessageCodec.decode(MessageCodec.encode(m)))
+        assertEquals(
+            """{"t":"media","id":1,"active":false,"access":false,"playing":false,"vol":0,"muted":false}""",
+            MessageCodec.encode(Media(1, active = false, access = false)).decodeToString()
+        )
+        // Long text is cut so the message stays small.
+        val long = MessageCodec.decode(MessageCodec.encode(m.copy(title = "x".repeat(200))))
+        assertEquals(Limits.MEDIA_TITLE_MAX, ((long as DecodeResult.Ok).message as Media).title!!.length)
+        val bad = MessageCodec.decode("""{"t":"media","id":2,"active":true,"vol":101}""".encodeToByteArray())
+        assertEquals(Ack.ERR_BAD_FIELD, (bad as DecodeResult.Error).err)
+
+        assertEquals(
+            """{"t":"media_cmd","id":3,"op":"vol_up"}""",
+            MessageCodec.encode(MediaCommand(3, MediaOp.VolumeUp)).decodeToString()
+        )
+        for (op in listOf("toggle", "next", "prev", "vol_up", "vol_down", "mute")) {
+            val r = MessageCodec.decode("""{"t":"media_cmd","id":4,"op":"$op"}""".encodeToByteArray())
+            assertTrue(op, r is DecodeResult.Ok)
+        }
+        val unknown = MessageCodec.decode("""{"t":"media_cmd","id":5,"op":"eject"}""".encodeToByteArray())
+        assertEquals(Ack.ERR_BAD_FIELD, (unknown as DecodeResult.Error).err)
+    }
+
+    @Test
+    fun stepsWireFormat() {
+        val hours = List(24) { if (it in 8..9) 500 else 0 }
+        val json = """{"t":"steps","id":3,"date":"2026-12-09","hours":[${hours.joinToString(",")}],"total":1000}"""
+        assertEquals(
+            DecodeResult.Ok(StepsDay(3, "2026-12-09", hours, 1000)),
+            MessageCodec.decode(json.encodeToByteArray())
+        )
+        for (bad in listOf(
+            json.replace("2026-12-09", "9 Dec"),
+            json.replace("\"total\":1000", "\"total\":999"),
+            json.replace("[0,", "[70000,").replace("\"total\":1000", "\"total\":71000"),
+            """{"t":"steps","id":4,"date":"2026-12-09","hours":[1,2],"total":3}"""
+        )) {
+            assertEquals(
+                bad,
+                Ack.ERR_BAD_FIELD,
+                (MessageCodec.decode(bad.encodeToByteArray()) as DecodeResult.Error).err
+            )
+        }
+        assertEquals(
+            """{"t":"settings","id":1,"wake_s":10,"lock_s":10,"step_goal":8000}""",
+            MessageCodec.encode(WatchSettings(1, 10, 10, stepGoal = 8000)).decodeToString()
+        )
+        val low = MessageCodec.decode("""{"t":"settings","id":2,"wake_s":10,"step_goal":5}""".encodeToByteArray())
+        assertEquals(Ack.ERR_BAD_FIELD, (low as DecodeResult.Error).err)
+    }
+
+    @Test
+    fun queueWireFormat() {
+        assertEquals(
+            """{"t":"media_cmd","id":1,"op":"queue"}""",
+            MessageCodec.encode(MediaCommand(1, MediaOp.Queue)).decodeToString()
+        )
+        assertEquals(
+            """{"t":"media_cmd","id":2,"op":"play_item","qid":42}""",
+            MessageCodec.encode(MediaCommand(2, MediaOp.PlayItem, qid = 42)).decodeToString()
+        )
+        val noQid = MessageCodec.decode("""{"t":"media_cmd","id":3,"op":"play_item"}""".encodeToByteArray())
+        assertEquals(Ack.ERR_BAD_FIELD, (noQid as DecodeResult.Error).err)
+        val q = Queue(4, listOf(QueueEntry(41, "Before", "A"), QueueEntry(42, "Now")), cur = 42)
+        assertEquals(
+            """{"t":"queue","id":4,"items":[{"qid":41,"title":"Before","artist":"A"},{"qid":42,"title":"Now"}],"cur":42}""",
+            MessageCodec.encode(q).decodeToString()
+        )
+        assertEquals(DecodeResult.Ok(q), MessageCodec.decode(MessageCodec.encode(q)))
+        // The longest queue, with the longest names, still fits one message.
+        val big = Queue(5, List(30) { QueueEntry(1_000_000_000L + it, "t".repeat(99), "a".repeat(99)) }, 1)
+        val bytes = MessageCodec.encode(big)
+        assertTrue(bytes.size <= Limits.MESSAGE_MAX_BYTES)
+        assertEquals(Queue.MAX_ITEMS, ((MessageCodec.decode(bytes) as DecodeResult.Ok).message as Queue).items.size)
+    }
+
+    @Test
+    fun cameraMessages() {
+        assertEquals(
+            """{"t":"cameras","id":1,"items":[{"eid":"camera.front_door","name":"Front door"}]}""",
+            MessageCodec.encode(Cameras(1, listOf(CameraInfo("camera.front_door", "Front door")))).decodeToString()
+        )
+        assertEquals(
+            """{"t":"snap","id":2,"eid":"camera.front_door","w":112,"h":63}""",
+            MessageCodec.encode(SnapRequest(2, "camera.front_door", 112, 63)).decodeToString()
+        )
+        // A 20 kB picture: every part fits one message, and the parts put back together are the picture.
+        val jpeg = ByteArray(20_000) { (it * 31).toByte() }
+        val parts = CameraImage.split("camera.front_door", 240, 240, 1_765_200_000, jpeg)!!
+        assertEquals(9, parts.size) // 26668 base64 characters
+        val joined = StringBuilder()
+        for ((i, p) in parts.withIndex()) {
+            assertEquals(i, p.part)
+            val bytes = MessageCodec.encode(p.copy(id = 60000 + i))
+            assertTrue(bytes.size < Limits.MESSAGE_MAX_BYTES)
+            assertEquals(DecodeResult.Ok(p.copy(id = 60000 + i)), MessageCodec.decode(bytes))
+            joined.append(p.data)
+        }
+        assertTrue(jpeg.contentEquals(java.util.Base64.getDecoder().decode(joined.toString())))
+        assertEquals(null, CameraImage.split("camera.x", 240, 240, null, ByteArray(60_000)))
+        assertEquals(
+            """{"t":"img","id":3,"eid":"camera.x","w":112,"h":63,"part":0,"parts":0,"data":"","err":"failed"}""",
+            MessageCodec.encode(CameraImage.failed("camera.x", 112, 63, "failed").copy(id = 3)).decodeToString()
+        )
+        for (bad in listOf(
+            """{"t":"snap","id":1,"eid":"camera.x","w":241,"h":63}""",
+            """{"t":"img","id":1,"eid":"camera.x","w":112,"h":63,"part":2,"parts":2,"data":""}""",
+            """{"t":"img","id":1,"eid":"camera.x","w":112,"h":63,"parts":0}"""
+        )) {
+            val r = MessageCodec.decode(bad.encodeToByteArray())
+            assertEquals(bad, Ack.ERR_BAD_FIELD, (r as DecodeResult.Error).err)
+        }
     }
 
     @Test

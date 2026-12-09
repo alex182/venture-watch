@@ -226,6 +226,160 @@ void test_light_detail() {
   TEST_ASSERT_EQUAL(0, vw::colorSwatches(false, false, c, 5));
 }
 
+// Every character is 10 px wide.
+static int fixedWidth(const char* s, void*) { return static_cast<int>(strlen(s)) * 10; }
+
+void test_navigation() {
+  TEST_ASSERT_TRUE(vw::inMenuButton(10, 10));
+  TEST_ASSERT_FALSE(vw::inMenuButton(100, 10));
+  TEST_ASSERT_FALSE(vw::inMenuButton(10, 50));
+  TEST_ASSERT_FALSE(vw::inMenuButton(10, 35, 30));  // the Venture screen's shorter header
+  TEST_ASSERT_EQUAL(vw::kDrawerClose, vw::drawerHit(220, 100, 4));  // outside the panel
+  TEST_ASSERT_EQUAL(0, vw::drawerHit(20, 0, 8));                     // no header: the first app
+  TEST_ASSERT_EQUAL(1, vw::drawerHit(20, 40, 8));
+  TEST_ASSERT_EQUAL(7, vw::drawerHit(199, 239, 8));  // 8 rows of 30 px fit
+  TEST_ASSERT_EQUAL(-1, vw::drawerHit(20, 239, 7));  // below the last app
+  TEST_ASSERT_TRUE(vw::inFindButton(100));
+  TEST_ASSERT_FALSE(vw::inFindButton(200));
+  // rowAt: rows of 48 from 46, 4 visible.
+  TEST_ASSERT_EQUAL(-1, vw::rowAt(40, 46, 48, 0, 4, 7));
+  TEST_ASSERT_EQUAL(0, vw::rowAt(46, 46, 48, 0, 4, 7));
+  TEST_ASSERT_EQUAL(5, vw::rowAt(100, 46, 48, 4, 4, 7));
+  TEST_ASSERT_EQUAL(-1, vw::rowAt(200, 46, 48, 4, 4, 7));  // only 3 rows on the last page
+  TEST_ASSERT_EQUAL(-1, vw::rowAt(239, 46, 48, 0, 4, 2));
+  // scrollList: 7 rows, 4 visible: pages are 0 and 3 (the last page is full).
+  TEST_ASSERT_EQUAL(3, vw::scrollList(0, 7, 4, 1));
+  TEST_ASSERT_EQUAL(3, vw::scrollList(3, 7, 4, 1));
+  TEST_ASSERT_EQUAL(0, vw::scrollList(3, 7, 4, -1));
+  TEST_ASSERT_EQUAL(0, vw::scrollList(0, 3, 4, 1));  // everything fits
+  TEST_ASSERT_EQUAL(5, vw::scrollList(0, 30, 7, 1, 2));  // keep 2 lines of context
+  TEST_ASSERT_EQUAL(23, vw::scrollList(20, 30, 7, 1, 2));
+}
+
+void test_wrap_text() {
+  vw::TextLine l[8];
+  bool cut = true;
+  // 60 px: at most 6 characters a line.
+  size_t n = vw::wrapText("Front door opened by Sam", 60, fixedWidth, nullptr, l, 8, &cut);
+  TEST_ASSERT_EQUAL(4, n);
+  TEST_ASSERT_FALSE(cut);
+  const char* t = "Front door opened by Sam";
+  TEST_ASSERT_EQUAL_STRING_LEN("Front", t + l[0].start, l[0].len);
+  TEST_ASSERT_EQUAL_STRING_LEN("door", t + l[1].start, l[1].len);
+  TEST_ASSERT_EQUAL_STRING_LEN("opened", t + l[2].start, l[2].len);
+  TEST_ASSERT_EQUAL_STRING_LEN("by Sam", t + l[3].start, l[3].len);
+  // A word wider than a line is split.
+  const char* w = "Supercalifragilistic";
+  n = vw::wrapText(w, 60, fixedWidth, nullptr, l, 8, &cut);
+  TEST_ASSERT_EQUAL(4, n);
+  TEST_ASSERT_EQUAL_STRING_LEN("Superc", w + l[0].start, l[0].len);
+  TEST_ASSERT_EQUAL(2, l[3].len);
+  // Too many lines: stops and says so.
+  n = vw::wrapText("a b c d e f g h i j", 10, fixedWidth, nullptr, l, 3, &cut);
+  TEST_ASSERT_EQUAL(3, n);
+  TEST_ASSERT_TRUE(cut);
+  TEST_ASSERT_EQUAL(0, vw::wrapText("   ", 60, fixedWidth, nullptr, l, 8, &cut));
+}
+
+void test_cameras() {
+  uint8_t out[16];
+  TEST_ASSERT_EQUAL(5, vw::base64Decode("aGVsbG8=", 8, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_MEMORY("hello", out, 5);
+  TEST_ASSERT_EQUAL(5, vw::base64Decode("aGVsbG8", 7, out, sizeof(out)));  // no padding
+  TEST_ASSERT_EQUAL(3, vw::base64Decode("/+8A", 4, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_HEX8(0xFF, out[0]);
+  TEST_ASSERT_EQUAL_HEX8(0xEF, out[1]);
+  TEST_ASSERT_EQUAL(-1, vw::base64Decode("aGV$bG8=", 8, out, sizeof(out)));  // not base64
+  TEST_ASSERT_EQUAL(-1, vw::base64Decode("aGVsbG8=", 8, out, 4));            // too small
+  // A JPEG's first bytes, FF D8 FF E0.
+  TEST_ASSERT_EQUAL(4, vw::base64Decode("/9j/4A==", 8, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_HEX8(0xD8, out[1]);
+
+  using vw::CamHit;
+  TEST_ASSERT_TRUE(vw::cameraRowHit(50, 10) == CamHit::Open);    // the name
+  TEST_ASSERT_TRUE(vw::cameraRowHit(50, 60) == CamHit::Open);    // the picture
+  TEST_ASSERT_TRUE(vw::cameraRowHit(200, 60) == CamHit::Refresh);
+  TEST_ASSERT_TRUE(vw::cameraRowHit(200, 10) == CamHit::Open);   // beside the name, above the button
+  TEST_ASSERT_TRUE(vw::cameraRowHit(200, 97) == CamHit::None);
+  using vw::CamViewHit;
+  TEST_ASSERT_TRUE(vw::cameraViewHit(20, 20) == CamViewHit::Back);
+  TEST_ASSERT_TRUE(vw::cameraViewHit(220, 220) == CamViewHit::Refresh);
+  TEST_ASSERT_TRUE(vw::cameraViewHit(120, 120) == CamViewHit::None);
+}
+
+void test_music() {
+  TEST_ASSERT_EQUAL(-1, vw::musicButtonAt(100, 150));  // above the buttons
+  TEST_ASSERT_EQUAL(0, vw::musicButtonAt(2, 200));
+  TEST_ASSERT_EQUAL(0, vw::musicButtonAt(59, 200));    // the gap after it
+  TEST_ASSERT_EQUAL(1, vw::musicButtonAt(61, 239));
+  TEST_ASSERT_EQUAL(2, vw::musicButtonAt(150, 200));
+  TEST_ASSERT_EQUAL(3, vw::musicButtonAt(237, 200));
+  TEST_ASSERT_EQUAL(-1, vw::musicButtonAt(239, 200));  // past the last one
+  char buf[16];
+  vw::formatTrackTime(0, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("0:00", buf);
+  vw::formatTrackTime(61999, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("1:01", buf);
+  vw::formatTrackTime(3723000, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("1:02:03", buf);
+  vw::formatTrackTime(-1, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("-:--", buf);
+  TEST_ASSERT_EQUAL(15000, (int)vw::trackPosition(10000, 1000, 6000, true, 200000));
+  TEST_ASSERT_EQUAL(10000, (int)vw::trackPosition(10000, 1000, 6000, false, 200000));
+  TEST_ASSERT_EQUAL(12000, (int)vw::trackPosition(10000, 1000, 600000, true, 12000));  // not past the end
+  TEST_ASSERT_EQUAL(15000, (int)vw::trackPosition(10000, 0xFFFFF000u, 0x00000388u, true, 0));  // millis wrapped
+  TEST_ASSERT_EQUAL(-1, (int)vw::trackPosition(-1, 0, 5000, true, 0));
+}
+
+void test_steps() {
+  // 2026-12-09 23:30 UTC is still the 9th in New York (-300) and already the 10th in Berlin (+60).
+  const int64_t t = 1796859000;  // 2026-12-09 23:30:00 UTC
+  char buf[16];
+  vw::formatDay(vw::localDay(t, 0), buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("2026-12-09", buf);
+  TEST_ASSERT_EQUAL(23, vw::localHour(t, 0));
+  vw::formatDay(vw::localDay(t, -300), buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("2026-12-09", buf);
+  TEST_ASSERT_EQUAL(18, vw::localHour(t, -300));
+  vw::formatDay(vw::localDay(t, 60), buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("2026-12-10", buf);
+  TEST_ASSERT_EQUAL(0, vw::localHour(t, 60));
+  vw::formatDay(0, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("1970-01-01", buf);
+  vw::formatDay(vw::localDay(951782400, 0), buf, sizeof(buf));  // a leap day
+  TEST_ASSERT_EQUAL_STRING("2000-02-29", buf);
+
+  vw::StepDay days[vw::kStepDays];
+  size_t count = 0;
+  vw::addSteps(days, count, 100, 9, 120);
+  vw::addSteps(days, count, 100, 9, 30);
+  vw::addSteps(days, count, 100, 10, 50);
+  TEST_ASSERT_EQUAL(1, (int)count);
+  TEST_ASSERT_EQUAL(150, days[0].hours[9]);
+  TEST_ASSERT_EQUAL(200, (int)vw::dayTotal(days[0]));
+  for (int32_t d = 101; d <= 107; d++) vw::addSteps(days, count, d, 12, static_cast<uint32_t>(d));
+  TEST_ASSERT_EQUAL(7, (int)count);       // day 100 dropped
+  TEST_ASSERT_EQUAL(101, days[0].day);
+  TEST_ASSERT_EQUAL(107, days[6].day);
+  vw::addSteps(days, count, 103, 1, 5);   // an older day still kept
+  TEST_ASSERT_EQUAL(5, days[2].hours[1]);
+  vw::addSteps(days, count, 50, 1, 5);    // too old: dropped
+  TEST_ASSERT_EQUAL(101, days[0].day);
+  vw::addSteps(days, count, 107, 12, 70000);
+  TEST_ASSERT_EQUAL(65535, days[6].hours[12]);
+
+  TEST_ASSERT_EQUAL(20, (int)vw::stepDelta(100, 120));
+  TEST_ASSERT_EQUAL(7, (int)vw::stepDelta(5000, 7));  // the sensor was reset
+  vw::formatThousands(0, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("0", buf);
+  vw::formatThousands(999, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("999", buf);
+  vw::formatThousands(12345, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("12,345", buf);
+  vw::formatThousands(1234567, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("1,234,567", buf);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_spec_example_encodes_byte_for_byte);
@@ -242,5 +396,10 @@ int main() {
   RUN_TEST(test_kinds_and_state_labels);
   RUN_TEST(test_gestures);
   RUN_TEST(test_light_detail);
+  RUN_TEST(test_navigation);
+  RUN_TEST(test_wrap_text);
+  RUN_TEST(test_cameras);
+  RUN_TEST(test_music);
+  RUN_TEST(test_steps);
   return UNITY_END();
 }

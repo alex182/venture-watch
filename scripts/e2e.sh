@@ -65,6 +65,7 @@ if [ ! -s "$REPO_ROOT/ha-dev/.token" ]; then
 fi
 wait_until 180 python3 "$S/ha_rest.py" GET /api/ >/dev/null 2>&1 || fail "Home Assistant is up (http://homeassistant:8123)"
 pass "Home Assistant is up"
+python3 "$S/ha_test_camera.py" >/dev/null || fail "test camera (camera.test_camera) in Home Assistant"
 
 # 2. Emulator, app
 "$S/emu-start.sh" >/dev/null || fail "emulator started"
@@ -144,9 +145,99 @@ if [ "$WEATHER" != none ]; then
   has_weather() { r=$(e2e dump); [[ $r == *"weather=21C|Partly cloudy|Today:Rain:24/15,"* ]]; }
   wait_until 20 has_weather || fail "weather from $WEATHER on the virtual watch ($r)"
   pass "weather: $WEATHER now and the forecast reach the watch"
+  # 7 days, and hours for the days the hourly forecast covers (the dev entity: 36 hours).
+  has_hours() { r=$(e2e dump); [[ $r == *"days=7 "* && $r =~ hours=[1-9][0-9]*,[1-9] ]]; }
+  if [ "$WEATHER" = weather.dev_weather ]; then
+    wait_until 20 has_hours || fail "7 days and hourly forecast on the virtual watch ($r)"
+    pass "weather: 7 days and the hourly forecast reach the watch"
+  fi
 fi
 
-# 10. Watch screen lock: the double-press wake time from Settings reaches the watch
+# 10. Cameras: the list reaches the watch, and a picture it asks for arrives as a JPEG of that size
+CAMERA=camera.test_camera
+has_camera() { r=$(e2e dump); [[ $r == *"cameras=["*"$CAMERA"* ]]; }
+wait_until 20 has_camera || fail "$CAMERA in the virtual watch's camera list ($r)"
+for size in 112x63 240x240; do
+  e2e watch_snap --es eid "$CAMERA" --es size "$size" >/dev/null
+  has_picture() { r=$(e2e dump); [[ $r == *"$CAMERA $size:"*":jpeg"* ]]; }
+  wait_until 20 has_picture || fail "a $size picture of $CAMERA on the virtual watch ($r)"
+done
+pass "cameras: $CAMERA listed, and its pictures (list and full screen) reach the watch"
+
+# 11. Find my phone: the watch rings the phone and stops it; Stop on the phone tells the watch
+ringing_is() { r=$(e2e dump); [[ $r == *"phone_ringing=$1 watch_says_ringing=$1"* ]]; }
+e2e watch_find --es on true >/dev/null
+wait_until 10 ringing_is true || fail "the watch's Find phone rings the phone ($r)"
+e2e watch_find --es on false >/dev/null
+wait_until 10 ringing_is false || fail "the watch stops the ringing ($r)"
+e2e watch_find --es on true >/dev/null
+wait_until 10 ringing_is true || fail "rings again ($r)"
+e2e phone_find_stop >/dev/null
+wait_until 10 ringing_is false || fail "Stop on the phone reaches the watch ($r)"
+pass "find phone: the watch rings and stops the phone; Stop on the phone reaches the watch"
+
+# 12. Music: what plays on the phone (a pretend player in the debug app) reaches the watch, with
+#     its album art; the watch's buttons reach the player and the media volume.
+listener=$pkg/$pkg.media.MediaListenerService
+media_has() { r=$(e2e dump); for want in "$@"; do [[ $r == *"$want"* ]] || return 1; done; }
+adb shell cmd notification disallow_listener "$listener" >/dev/null 2>&1 || true
+wait_until 15 media_has "media=active:false|access:false" || fail "no notification access: the watch is told ($r)"
+adb shell cmd notification allow_listener "$listener"
+e2e media_session_start >/dev/null
+wait_until 15 media_has "access:true" "title:Test song number 1" "artist:Test artist" "playing:true" \
+  "dur:180000" || fail "the playing song on the virtual watch ($r)"
+[[ $r =~ \|art:([0-9a-f]+) ]] || fail "album art key ($r)"
+art1=${BASH_REMATCH[1]}
+e2e watch_snap --es eid media --es size 96x96 >/dev/null
+wait_until 15 media_has "media 96x96:" || fail "album art on the virtual watch ($r)"
+[[ $r =~ media\ 96x96:[0-9]+:jpeg ]] || fail "album art is a JPEG ($r)"
+e2e watch_media --es cmd toggle >/dev/null
+wait_until 10 media_has "player_ops=pause" "playing:false" || fail "pause from the watch ($r)"
+e2e watch_media --es cmd toggle >/dev/null
+wait_until 10 media_has "player_ops=pause,play" "playing:true" || fail "play from the watch ($r)"
+e2e watch_media --es cmd next >/dev/null
+wait_until 10 media_has "play,next" "title:Test song number 2" || fail "next from the watch ($r)"
+[[ $r =~ \|art:([0-9a-f]+) && ${BASH_REMATCH[1]} != "$art1" ]] || fail "new album art key for the next song ($r)"
+e2e watch_media --es cmd prev >/dev/null
+wait_until 10 media_has "next,prev" "title:Test song number 1" || fail "previous from the watch ($r)"
+e2e watch_media --es cmd queue >/dev/null
+wait_until 10 media_has "queue=1:Test song number 1,2:Test song number 2," "|cur:1" || fail "the queue on the virtual watch ($r)"
+e2e watch_media --es cmd play_item --es qid 4 >/dev/null
+wait_until 10 media_has "prev,item4" "title:Test song number 4" || fail "a song from the queue, from the watch ($r)"
+[[ $r =~ \|vol:([0-9]+)\| ]] || fail "volume ($r)"
+vol0=${BASH_REMATCH[1]}
+step=down; [ "$vol0" -lt 50 ] && step=up
+e2e watch_media --es cmd "vol_$step" >/dev/null
+vol_moved() { media_has "|vol:" && [[ $r =~ \|vol:([0-9]+)\| && ${BASH_REMATCH[1]} != "$vol0" ]]; }
+wait_until 10 vol_moved || fail "volume $step from the watch ($r)"
+vol1=${BASH_REMATCH[1]}
+e2e watch_media --es cmd mute >/dev/null
+wait_until 10 media_has "muted:true" || fail "mute from the watch ($r)"
+e2e watch_media --es cmd mute >/dev/null
+wait_until 10 media_has "|vol:$vol1|muted:false" || fail "unmute from the watch ($r)"
+e2e watch_media --es cmd "vol_$([ $step = up ] && echo down || echo up)" >/dev/null
+wait_until 10 media_has "|vol:$vol0|" || fail "volume back to $vol0% ($r)"
+e2e media_session_stop >/dev/null
+wait_until 10 media_has "media=active:false|access:true" || fail "the player stopped: nothing playing ($r)"
+pass "music: song, album art, play/pause, next/previous, queue and a song from it, volume $vol0% -> $vol1% -> $vol0%, mute"
+
+# 13. Steps: the goal reaches the watch; the watch's steps by hour reach the phone, which keeps
+#     the larger count per hour; a reminder tells the watch how many are left.
+today=$(adb shell date +%F | tr -d '\r')
+wait_until 10 media_has "step_goal=10000" || fail "the step goal (10,000 by default) on the virtual watch ($r)"
+hours=$(python3 -c "print(','.join(str(500 if h in (8, 9) else 0) for h in range(24)))")
+e2e watch_steps --es date "$today" --es hours "$hours" >/dev/null
+wait_until 10 media_has "phone_steps=" "$today:1000" || fail "the watch's steps for today on the phone ($r)"
+less=$(python3 -c "print(','.join(str(100 if h == 9 else 0) for h in range(24)))")
+e2e watch_steps --es date "$today" --es hours "$less" >/dev/null
+sleep 1
+media_has "$today:1000" || fail "a smaller count from the watch doesn't lower the phone's ($r)"
+r=$(e2e steps_remind_now)
+[[ $r == *"steps reminder: 1,000 steps (Ok)"* ]] || fail "the steps reminder is sent ($r)"
+wait_until 10 media_has "notifications=[1,000 steps" || fail "the steps reminder on the virtual watch ($r)"
+pass "steps: goal to the watch, steps by hour to the phone, reminder \"1,000 steps, 9,000 to go\""
+
+# 14. Watch screen lock: the double-press wake time from Settings reaches the watch
 r=$(e2e dump); [[ $r == *"wake=10 lock=10 "* ]] || fail "wake and auto-lock (10 s defaults) on the virtual watch ($r)"
 pass "watch settings: wake time and auto-lock reach the watch"
 

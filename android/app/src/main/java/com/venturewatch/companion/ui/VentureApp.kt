@@ -15,7 +15,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.compose.material.icons.automirrored.outlined.DirectionsWalk
 import androidx.compose.material.icons.automirrored.outlined.ListAlt
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lightbulb
@@ -71,6 +73,7 @@ import com.venturewatch.companion.R
 import com.venturewatch.companion.VentureApplication
 import com.venturewatch.companion.data.WatchScreenSettings
 import com.venturewatch.companion.notify.NotifyStore
+import com.venturewatch.companion.steps.StepsReport
 import com.venturewatch.companion.ui.components.BigButton
 import com.venturewatch.companion.ui.components.highVisibilityFocus
 import com.venturewatch.companion.ui.home.HomeRoute
@@ -78,18 +81,23 @@ import com.venturewatch.companion.ui.lights.LightsScreen
 import com.venturewatch.companion.ui.lights.LightsViewModel
 import com.venturewatch.companion.ui.log.LogRoute
 import com.venturewatch.companion.ui.settings.LockSettingsSection
+import com.venturewatch.companion.ui.settings.MusicSettingsSection
 import com.venturewatch.companion.ui.settings.NotificationSettingsSection
 import com.venturewatch.companion.ui.settings.SettingsScreen
 import com.venturewatch.companion.ui.settings.SettingsViewModel
+import com.venturewatch.companion.ui.settings.StepsSettingsSection
 import com.venturewatch.companion.ui.settings.WatchScreenSection
 import com.venturewatch.companion.ui.settings.WeatherChoice
 import com.venturewatch.companion.ui.settings.WeatherSettingsSection
+import com.venturewatch.companion.ui.steps.StepsDayRoute
+import com.venturewatch.companion.ui.steps.StepsRoute
 import com.venturewatch.companion.ui.theme.MinTouchTarget
 import com.venturewatch.companion.ui.theme.VentureColors
 import com.venturewatch.companion.ui.watch.VirtualWatchActions
 import com.venturewatch.companion.ui.watch.VirtualWatchContent
 import com.venturewatch.companion.ui.watch.WatchRoute
 import com.venturewatch.ha.HaConnectionState
+import java.time.LocalDate
 import kotlinx.coroutines.launch
 
 enum class Destination(
@@ -99,6 +107,12 @@ enum class Destination(
     val selectedIcon: ImageVector
 ) {
     Home("home", R.string.nav_home, Icons.Outlined.Home, Icons.Filled.Home),
+    Steps(
+        "steps",
+        R.string.nav_steps,
+        Icons.AutoMirrored.Outlined.DirectionsWalk,
+        Icons.AutoMirrored.Filled.DirectionsWalk
+    ),
     Lights("lights", R.string.nav_lights, Icons.Outlined.Lightbulb, Icons.Filled.Lightbulb),
     Watch("watch", R.string.nav_watch, Icons.Outlined.Watch, Icons.Filled.Watch),
     Log("log", R.string.nav_log, Icons.AutoMirrored.Outlined.ListAlt, Icons.AutoMirrored.Filled.ListAlt),
@@ -111,6 +125,9 @@ enum class Destination(
  */
 const val LARGE_TEXT_FONT_SCALE = 1.3f
 
+/** One day's steps by hour, opened from the Steps tab. */
+const val STEPS_DAY_ROUTE = "steps/{date}"
+
 /** Debug-only screen, opened from the Watch tab (not in the bottom bar). */
 const val VIRTUAL_WATCH_ROUTE = "virtual_watch"
 
@@ -120,6 +137,8 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
     val route = backStack?.destination?.route
     val current = if (route == VIRTUAL_WATCH_ROUTE) {
         Destination.Watch
+    } else if (route == STEPS_DAY_ROUTE) {
+        Destination.Steps
     } else {
         Destination.entries.firstOrNull { it.route == route } ?: Destination.Home
     }
@@ -153,6 +172,15 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
             composable(Destination.Home.route) {
                 val container = (LocalContext.current.applicationContext as VentureApplication).container
                 HomeRoute(container, onOpenSettings = { go(Destination.Settings) })
+            }
+            composable(Destination.Steps.route) {
+                val container = (LocalContext.current.applicationContext as VentureApplication).container
+                StepsRoute(container, onOpenDay = { navController.navigate("steps/$it") })
+            }
+            composable(STEPS_DAY_ROUTE) { entry ->
+                val container = (LocalContext.current.applicationContext as VentureApplication).container
+                val date = entry.arguments?.getString("date")?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                StepsDayRoute(container, date ?: LocalDate.now())
             }
             composable(Destination.Lights.route) {
                 val container = (LocalContext.current.applicationContext as VentureApplication).container
@@ -217,6 +245,21 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                         allowWatchUnlock = allowUnlock,
                         onAllowWatchUnlockChange = { scope.launch { container.lockSettings.setAllowWatchUnlock(it) } }
                     )
+                    val stepGoal by container.stepsSettings.goal.collectAsStateWithLifecycle(StepsReport.DEFAULT_GOAL)
+                    val remindersOn by container.stepsSettings.remindersOn.collectAsStateWithLifecycle(true)
+                    val reminderHours by container.stepsSettings.reminderHours.collectAsStateWithLifecycle(
+                        StepsReport.DEFAULT_REMINDER_HOURS
+                    )
+                    StepsSettingsSection(
+                        goal = stepGoal,
+                        onGoalChange = { scope.launch { container.stepsSettings.setGoal(it) } },
+                        remindersOn = remindersOn,
+                        onRemindersOnChange = { scope.launch { container.stepsSettings.setRemindersOn(it) } },
+                        reminderHours = reminderHours,
+                        onToggleHour = { scope.launch { container.stepsSettings.toggleReminderHour(it) } }
+                    )
+                    val musicAccess by container.mediaBridge.access.collectAsStateWithLifecycle()
+                    MusicSettingsSection(access = musicAccess, onResume = container.mediaBridge::refreshAccess)
                     val wakeSeconds by container.watchScreenSettings.wakeSeconds.collectAsStateWithLifecycle(
                         WatchScreenSettings.DEFAULT_WAKE_S
                     )

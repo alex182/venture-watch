@@ -211,4 +211,196 @@ size_t colorSwatches(bool ct, bool rgb, const char** out, size_t max) {
   return n;
 }
 
+int drawerHit(int x, int y, size_t appCount) {
+  if (x < 0 || x >= kDrawerW || y < kDrawerRowsTop) return kDrawerClose;
+  const int row = (y - kDrawerRowsTop) / kDrawerRowH;
+  return row < static_cast<int>(appCount) ? row : -1;
+}
+
+int rowAt(int y, int top, int rowH, size_t first, size_t visible, size_t count) {
+  if (y < top || rowH <= 0) return -1;
+  const size_t row = static_cast<size_t>((y - top) / rowH);
+  if (row >= visible || first + row >= count) return -1;
+  return static_cast<int>(first + row);
+}
+
+size_t scrollList(size_t first, size_t count, size_t visible, int pages, size_t overlap) {
+  if (count <= visible || visible == 0) return 0;
+  const size_t maxFirst = count - visible;
+  const size_t step = visible > overlap ? visible - overlap : 1;
+  long next = static_cast<long>(first) + static_cast<long>(pages) * static_cast<long>(step);
+  if (next < 0) next = 0;
+  if (next > static_cast<long>(maxFirst)) next = static_cast<long>(maxFirst);
+  return static_cast<size_t>(next);
+}
+
+size_t wrapText(const char* text, int maxW, TextWidthFn width, void* ctx, TextLine* lines, size_t maxLines,
+                bool* cut) {
+  char buf[128];
+  size_t n = 0;
+  size_t pos = 0;
+  if (cut) *cut = false;
+  for (;;) {
+    while (text[pos] == ' ') pos++;
+    if (text[pos] == '\0') break;
+    if (n == maxLines) {
+      if (cut) *cut = true;
+      break;
+    }
+    // The longest prefix that fits, and the last word end within it.
+    size_t fit = 0, lastBreak = 0;
+    for (size_t i = 1; text[pos + i - 1] && i < sizeof(buf); i++) {
+      memcpy(buf, text + pos, i);
+      buf[i] = '\0';
+      if (width(buf, ctx) > maxW) break;
+      fit = i;
+      if (text[pos + i] == ' ' || text[pos + i] == '\0') lastBreak = i;
+    }
+    if (fit == 0) fit = 1;  // even one character is too wide: take it anyway
+    const size_t take = (text[pos + fit] == '\0' || lastBreak == 0) ? fit : lastBreak;
+    lines[n].start = static_cast<uint16_t>(pos);
+    lines[n].len = static_cast<uint16_t>(take);
+    n++;
+    pos += take;
+  }
+  return n;
+}
+
+namespace {
+int b64Value(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+}  // namespace
+
+long base64Decode(const char* in, size_t inLen, uint8_t* out, size_t outMax) {
+  uint32_t acc = 0;
+  int bits = 0;
+  size_t n = 0;
+  for (size_t i = 0; i < inLen; i++) {
+    if (in[i] == '=') break;
+    const int v = b64Value(in[i]);
+    if (v < 0) return -1;
+    acc = (acc << 6) | static_cast<uint32_t>(v);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (n == outMax) return -1;
+      out[n++] = static_cast<uint8_t>((acc >> bits) & 0xFF);
+    }
+  }
+  return static_cast<long>(n);
+}
+
+CamHit cameraRowHit(int x, int yInRow) {
+  if (yInRow < 0 || yInRow >= kCamRowH) return CamHit::None;
+  if (x >= kCamBtnX && yInRow >= kCamPicTop) return CamHit::Refresh;
+  return CamHit::Open;
+}
+
+CamViewHit cameraViewHit(int x, int y) {
+  if (x < kCamBackW && y < kCamBackH) return CamViewHit::Back;
+  if (x >= kCamRefreshX && y >= kCamRefreshY) return CamViewHit::Refresh;
+  return CamViewHit::None;
+}
+
+int musicButtonAt(int x, int y) {
+  if (y < kMusicBtnTop || y >= 240 || x < kMusicBtnX0) return -1;
+  const int i = (x - kMusicBtnX0) / (kMusicBtnW + kMusicBtnGap);
+  return i < 4 ? i : -1;  // a tap in a gap counts for the button on its left
+}
+
+void formatTrackTime(int64_t ms, char* out, size_t n) {
+  if (ms < 0) {
+    snprintf(out, n, "-:--");
+    return;
+  }
+  const long s = static_cast<long>(ms / 1000);
+  if (s >= 3600) {
+    snprintf(out, n, "%ld:%02ld:%02ld", s / 3600, (s / 60) % 60, s % 60);
+  } else {
+    snprintf(out, n, "%ld:%02ld", s / 60, s % 60);
+  }
+}
+
+int64_t trackPosition(int64_t pos, uint32_t at, uint32_t now, bool playing, int64_t dur) {
+  if (pos < 0) return -1;
+  int64_t p = pos + (playing ? static_cast<int64_t>(static_cast<uint32_t>(now - at)) : 0);
+  if (dur > 0 && p > dur) p = dur;
+  return p;
+}
+
+int32_t localDay(int64_t epoch, int tzOffsetMin) {
+  const int64_t local = epoch + static_cast<int64_t>(tzOffsetMin) * 60;
+  int64_t d = local / 86400;
+  if (local % 86400 < 0) d--;  // before 1970: round down
+  return static_cast<int32_t>(d);
+}
+
+int localHour(int64_t epoch, int tzOffsetMin) {
+  const int64_t local = epoch + static_cast<int64_t>(tzOffsetMin) * 60;
+  int64_t s = local % 86400;
+  if (s < 0) s += 86400;
+  return static_cast<int>(s / 3600);
+}
+
+// Howard Hinnant's civil_from_days.
+void formatDay(int32_t day, char* out, size_t n) {
+  int64_t z = static_cast<int64_t>(day) + 719468;
+  const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+  const int64_t doe = z - era * 146097;
+  const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  int64_t y = yoe + era * 400;
+  const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const int64_t mp = (5 * doy + 2) / 153;
+  const int64_t d = doy - (153 * mp + 2) / 5 + 1;
+  const int64_t m = mp < 10 ? mp + 3 : mp - 9;
+  if (m <= 2) y++;
+  snprintf(out, n, "%04d-%02d-%02d", static_cast<int>(y), static_cast<int>(m), static_cast<int>(d));
+}
+
+void addSteps(StepDay* days, size_t& count, int32_t day, int hour, uint32_t n) {
+  if (hour < 0 || hour > 23 || n == 0) return;
+  StepDay* target = nullptr;
+  for (size_t i = 0; i < count; i++) {
+    if (days[i].day == day) target = &days[i];
+  }
+  if (!target) {
+    if (count > 0 && day < days[count - 1].day) return;  // older than what is kept
+    if (count == kStepDays) {
+      for (size_t i = 1; i < count; i++) days[i - 1] = days[i];
+      count--;
+    }
+    target = &days[count++];
+    target->day = day;
+    for (uint16_t& h : target->hours) h = 0;
+  }
+  const uint32_t sum = target->hours[hour] + n;
+  target->hours[hour] = static_cast<uint16_t>(sum > 65535 ? 65535 : sum);
+}
+
+uint32_t dayTotal(const StepDay& d) {
+  uint32_t t = 0;
+  for (uint16_t h : d.hours) t += h;
+  return t;
+}
+
+uint32_t stepDelta(uint32_t last, uint32_t now) { return now >= last ? now - last : now; }
+
+void formatThousands(uint32_t v, char* out, size_t n) {
+  char raw[16];
+  snprintf(raw, sizeof(raw), "%lu", static_cast<unsigned long>(v));
+  const size_t len = strlen(raw);
+  size_t o = 0;
+  for (size_t i = 0; i < len && o + 1 < n; i++) {
+    if (i > 0 && (len - i) % 3 == 0 && o + 2 < n) out[o++] = ',';
+    out[o++] = raw[i];
+  }
+  out[o] = '\0';
+}
+
 }  // namespace vw

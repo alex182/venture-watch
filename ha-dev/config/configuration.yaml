@@ -8,6 +8,9 @@ homeassistant:
   country: US
   currency: USD
   internal_url: http://homeassistant:8123
+  # The test camera's picture (scripts/ha_test_camera.py).
+  allowlist_external_dirs:
+    - /config/cameras
 
 frontend:
 config:

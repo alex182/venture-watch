@@ -77,14 +77,58 @@ object MessageCodec {
         is WatchSettings -> when {
             msg.wakeS !in WatchSettings.WAKE_RANGE -> "wake_s out of range"
             msg.lockS !in WatchSettings.LOCK_RANGE -> "lock_s out of range"
+            msg.stepGoal != null && msg.stepGoal !in WatchSettings.STEP_GOAL_RANGE -> "step_goal out of range"
+            else -> null
+        }
+
+        is Hourly -> when {
+            msg.day !in 0 until Limits.WEATHER_DAYS_MAX -> "day out of range"
+            msg.hours.size > Limits.HOURS_MAX -> "too many hours"
+            msg.hours.any { it.h !in 0..23 } -> "h out of range"
+            msg.hours.any { it.pop != null && it.pop !in 0..100 } -> "pop out of range"
+            else -> null
+        }
+
+        is Cameras -> if (msg.items.size > Limits.MAX_CAMERAS) "too many cameras" else null
+
+        is SnapRequest -> if (msg.w !in Limits.IMAGE_SIDE || msg.h !in Limits.IMAGE_SIDE) "size out of range" else null
+
+        is CameraImage -> when {
+            msg.w !in Limits.IMAGE_SIDE || msg.h !in Limits.IMAGE_SIDE -> "size out of range"
+            msg.parts !in 0..CameraImage.MAX_PARTS -> "parts out of range"
+            msg.parts == 0 && msg.err == null -> "parts 0 needs err"
+            msg.parts > 0 && msg.part !in 0 until msg.parts -> "part out of range"
+            msg.data.length > CameraImage.DATA_PER_PART -> "data too long"
+            else -> null
+        }
+
+        is MediaCommand -> if (msg.op == MediaOp.PlayItem && msg.qid == null) "play_item needs qid" else null
+
+        is StepsDay -> when {
+            !DATE.matches(msg.date) -> "date is not YYYY-MM-DD"
+            msg.hours.size != 24 -> "hours needs 24 counts"
+            msg.hours.any { it !in 0..65_535 } -> "hour count out of range"
+            msg.total != msg.hours.sum() -> "total is not the sum of hours"
+            else -> null
+        }
+
+        is Queue -> if (msg.items.size > Queue.MAX_ITEMS) "too many items" else null
+
+        is Media -> when {
+            msg.vol !in 0..100 -> "vol out of range"
+            (msg.pos ?: 0) < 0 || (msg.dur ?: 0) < 0 -> "pos out of range"
             else -> null
         }
 
         else -> null
     }
 
+    private val DATE = Regex("""\d{4}-\d{2}-\d{2}""")
+
     private val KNOWN_TYPES = setOf(
         "hello", "notify", "notify_clear", "entities", "state", "cmd", "ack",
-        "time", "weather", "settings", "ping", "pong"
+        "time", "weather", "hourly", "settings", "cameras", "snap", "img", "find", "media", "media_cmd", "queue",
+        "steps",
+        "ping", "pong"
     )
 }

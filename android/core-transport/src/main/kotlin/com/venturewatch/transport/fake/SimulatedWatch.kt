@@ -1,19 +1,31 @@
 package com.venturewatch.transport.fake
 
 import com.venturewatch.protocol.Ack
+import com.venturewatch.protocol.CameraImage
+import com.venturewatch.protocol.CameraInfo
+import com.venturewatch.protocol.Cameras
 import com.venturewatch.protocol.Command
 import com.venturewatch.protocol.CommandOp
 import com.venturewatch.protocol.Entities
 import com.venturewatch.protocol.EntityInfo
+import com.venturewatch.protocol.FindPhone
 import com.venturewatch.protocol.Hello
+import com.venturewatch.protocol.Hourly
+import com.venturewatch.protocol.Media
+import com.venturewatch.protocol.MediaCommand
+import com.venturewatch.protocol.MediaOp
 import com.venturewatch.protocol.Notify
 import com.venturewatch.protocol.NotifyClear
 import com.venturewatch.protocol.ProtocolVersion
+import com.venturewatch.protocol.Queue
+import com.venturewatch.protocol.SnapRequest
 import com.venturewatch.protocol.StateUpdate
+import com.venturewatch.protocol.StepsDay
 import com.venturewatch.protocol.Time
 import com.venturewatch.protocol.WatchMessage
 import com.venturewatch.protocol.WatchSettings
 import com.venturewatch.protocol.Weather
+import com.venturewatch.protocol.WeatherHour
 import com.venturewatch.transport.FrameLink
 import com.venturewatch.transport.MessageChannel
 import com.venturewatch.transport.SendResult
@@ -46,6 +58,22 @@ data class VirtualWatchState(
     val confirmUnlock: String? = null,
     /** The last weather from the phone; null when none or cleared. */
     val weather: Weather? = null,
+    /** From the phone's `find`: the phone is ringing. */
+    val phoneRinging: Boolean = false,
+    /** The last `media` from the phone. */
+    val media: Media? = null,
+    /** From `settings`: the daily step goal. */
+    val stepGoal: Int? = null,
+    /** The last `queue` from the phone. */
+    val queue: Queue? = null,
+    /** From the phone's `cameras`. */
+    val cameras: List<CameraInfo> = emptyList(),
+    /** Pictures received, by "eid WxH": the JPEG bytes and when they were taken. */
+    val pictures: Map<String, ByteArray> = emptyMap(),
+    /** The last picture the phone could not send, as "eid: err". */
+    val pictureError: String? = null,
+    /** Hourly forecast by day index of [weather]. */
+    val hourly: Map<Int, List<WeatherHour>> = emptyMap(),
     /** From the phone's `settings`: how long a double press shows the locked screen. */
     val wakeSeconds: Int = 10,
     /** From `settings`: seconds idle before the watch locks itself; 0 = never. */
@@ -113,6 +141,10 @@ class SimulatedWatch(
                                 "locks",
                                 "vibrate",
                                 Weather.CAP,
+                                Hourly.CAP,
+                                Cameras.CAP,
+                                FindPhone.CAP,
+                                Media.CAP,
                                 WatchSettings.CAP
                             )
                         )
@@ -133,12 +165,55 @@ class SimulatedWatch(
             }
 
             is WatchSettings -> {
-                _state.update { it.copy(wakeSeconds = msg.wakeS, autoLockSeconds = msg.lockS) }
+                _state.update { it.copy(wakeSeconds = msg.wakeS, autoLockSeconds = msg.lockS, stepGoal = msg.stepGoal) }
                 ch.respond(msg, ok = true)
             }
 
             is Weather -> {
-                _state.update { it.copy(weather = msg.takeIf { w -> w.cond.isNotEmpty() }) }
+                _state.update { s ->
+                    val w = msg.takeIf { it.cond.isNotEmpty() }
+                    s.copy(weather = w, hourly = s.hourly.filterKeys { it < (w?.days?.size ?: 0) })
+                }
+                ch.respond(msg, ok = true)
+            }
+
+            is FindPhone -> {
+                _state.update { it.copy(phoneRinging = msg.on) }
+                ch.respond(msg, ok = true)
+            }
+
+            is Media -> {
+                _state.update { it.copy(media = msg) }
+                ch.respond(msg, ok = true)
+            }
+
+            is Queue -> {
+                _state.update { it.copy(queue = msg) }
+                ch.respond(msg, ok = true)
+            }
+
+            is Cameras -> {
+                _state.update { it.copy(cameras = msg.items) }
+                ch.respond(msg, ok = true)
+            }
+
+            is CameraImage -> {
+                val key = "${msg.eid} ${msg.w}x${msg.h}"
+                if (msg.parts == 0) {
+                    _state.update { it.copy(pictureError = "${msg.eid}: ${msg.err}") }
+                } else {
+                    if (msg.part == 0) incoming.clear()
+                    incoming.append(msg.data)
+                    if (msg.part == msg.parts - 1) {
+                        val jpeg = java.util.Base64.getDecoder().decode(incoming.toString())
+                        _state.update { it.copy(pictures = it.pictures + (key to jpeg)) }
+                    }
+                }
+                ch.respond(msg, ok = true)
+            }
+
+            is Hourly -> {
+                _state.update { it.copy(hourly = it.hourly + (msg.day to msg.hours)) }
                 ch.respond(msg, ok = true)
             }
 
@@ -218,6 +293,32 @@ class SimulatedWatch(
         val bri = next.coerceIn(0, 100)
         command(Command(0, eid, CommandOp.Set, on = if (bri == 0) false else null, bri = bri.takeIf { it > 0 }))
     }
+
+    /** The Find phone button: [on] rings the phone, false stops it. */
+    fun findPhone(on: Boolean) {
+        val ch = channel ?: return
+        scope.launch { ch.send(FindPhone(0, on)) }
+    }
+
+    /** Sends a day of steps, as the watch's step counter does. */
+    fun sendSteps(date: String, hours: List<Int>) {
+        val ch = channel ?: return
+        scope.launch { ch.send(StepsDay(0, date, hours, hours.sum())) }
+    }
+
+    /** A button of the Music app. */
+    fun mediaCommand(op: MediaOp, qid: Long? = null) {
+        val ch = channel ?: return
+        scope.launch { ch.send(MediaCommand(0, op, qid)) }
+    }
+
+    /** Asks the phone for a picture, as the watch's Cameras app does. */
+    fun requestPicture(eid: String, w: Int, h: Int) {
+        val ch = channel ?: return
+        scope.launch { ch.send(SnapRequest(0, eid, w, h)) }
+    }
+
+    private val incoming = StringBuilder()
 
     fun dismissNotification() {
         _state.update { it.copy(notifications = it.notifications.drop(1)) }

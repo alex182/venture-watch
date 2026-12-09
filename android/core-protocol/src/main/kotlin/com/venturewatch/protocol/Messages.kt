@@ -170,9 +170,25 @@ data class Weather(
     }
 }
 
-/** One forecast day: [d] is "Today" or a weekday ("Tue"). */
+/** One forecast day: [d] is "Today" or a weekday ("Tue"); [pop] is the chance of rain or snow in percent. */
 @Serializable
-data class WeatherDay(val d: String, val cond: String, val hi: Int? = null, val lo: Int? = null)
+data class WeatherDay(val d: String, val cond: String, val hi: Int? = null, val lo: Int? = null, val pop: Int? = null)
+
+/**
+ * The hourly forecast for one day of the last [Weather] (docs/protocol.md "hourly"): [day] is the
+ * index into its `days`. Sent only to watches with the `hourly` cap; an empty [hours] means none.
+ */
+@Serializable
+@SerialName("hourly")
+data class Hourly(override val id: Int, val day: Int, val hours: List<WeatherHour> = emptyList()) : WatchMessage() {
+    companion object {
+        const val CAP = "hourly"
+    }
+}
+
+/** One hour: [h] is the local hour (0-23), [temp] whole degrees in the weather's unit, [pop] percent. */
+@Serializable
+data class WeatherHour(val h: Int, val cond: String, val temp: Int? = null, val pop: Int? = null)
 
 /**
  * Watch options set in the phone app (docs/protocol.md "settings"), sent after each connect to
@@ -184,13 +200,199 @@ data class WatchSettings(
     override val id: Int,
     @SerialName("wake_s") val wakeS: Int,
     /** Lock after this many seconds without a touch or press; 0 = never. */
-    @SerialName("lock_s") val lockS: Int = 10
+    @SerialName("lock_s") val lockS: Int = 10,
+    /** The daily step goal the watch's Steps app shows; absent: the watch keeps its own. */
+    @SerialName("step_goal") val stepGoal: Int? = null
 ) : WatchMessage() {
     companion object {
         const val CAP = "settings"
         val WAKE_RANGE = 1..120
         val LOCK_RANGE = 0..600
+        val STEP_GOAL_RANGE = 100..100_000
     }
+}
+
+/**
+ * Watch → phone: the steps of one local day by hour ("steps"), from the watch's step counter.
+ * Sent when the day's count changes (today at most once a minute) and, for each day the watch
+ * keeps (7), after each connect. A later message for the same [date] replaces the earlier one.
+ */
+@Serializable
+@SerialName("steps")
+data class StepsDay(
+    override val id: Int,
+    /** The watch's local date, "2026-12-09". */
+    val date: String,
+    /** 24 counts: hour 0 (00:00-00:59) to hour 23. */
+    val hours: List<Int>,
+    val total: Int
+) : WatchMessage() {
+    companion object {
+        const val CAP = "steps"
+    }
+}
+
+/**
+ * The cameras the watch can show (docs/protocol.md "cameras"), sent to watches with the `cameras`
+ * cap after each connect and when the list changes. Up to [Limits.MAX_CAMERAS].
+ */
+@Serializable
+@SerialName("cameras")
+data class Cameras(override val id: Int, val items: List<CameraInfo>) : WatchMessage() {
+    companion object {
+        const val CAP = "cameras"
+    }
+}
+
+@Serializable
+data class CameraInfo(val eid: String, val name: String)
+
+/** Watch → phone: please send a picture of [eid], cropped to fill [w] x [h] pixels. */
+@Serializable
+@SerialName("snap")
+data class SnapRequest(override val id: Int, val eid: String, val w: Int, val h: Int) : WatchMessage()
+
+/**
+ * Phone → watch: one part of a JPEG picture of [eid], [w] x [h] pixels ("img"). [data] is base64;
+ * the parts of one picture are sent in order, [part] 0 until [parts], before any other picture.
+ * A picture that could not be had is one message with [parts] 0 and [err].
+ */
+@Serializable
+@SerialName("img")
+data class CameraImage(
+    override val id: Int,
+    val eid: String,
+    val w: Int,
+    val h: Int,
+    val part: Int = 0,
+    val parts: Int,
+    /** When the picture was taken (fetched from Home Assistant), Unix seconds. */
+    val ts: Long? = null,
+    val data: String = "",
+    val err: String? = null
+) : WatchMessage() {
+    companion object {
+        /** Base64 characters per part: the whole message stays well under 4096 bytes. */
+        const val DATA_PER_PART = 3000
+        const val MAX_PARTS = 24
+
+        /** Splits [jpeg] into the messages that carry it, or null if it is too big. */
+        fun split(eid: String, w: Int, h: Int, ts: Long?, jpeg: ByteArray): List<CameraImage>? {
+            val b64 = java.util.Base64.getEncoder().encodeToString(jpeg)
+            val chunks = b64.chunked(DATA_PER_PART)
+            if (chunks.isEmpty() || chunks.size > MAX_PARTS) return null
+            return chunks.mapIndexed { i, c -> CameraImage(0, eid, w, h, i, chunks.size, ts, c) }
+        }
+
+        fun failed(eid: String, w: Int, h: Int, err: String) = CameraImage(0, eid, w, h, parts = 0, err = err)
+    }
+}
+
+/**
+ * Find my phone (docs/protocol.md "find"). Watch → phone: [on] true rings the phone, false stops
+ * it. Phone → watch (watches with the `find` cap): whether it is ringing now, sent when that
+ * changes, including when it was stopped on the phone or timed out, and after each connect.
+ */
+@Serializable
+@SerialName("find")
+data class FindPhone(override val id: Int, val on: Boolean) : WatchMessage() {
+    companion object {
+        const val CAP = "find"
+    }
+}
+
+/**
+ * What is playing on the phone (docs/protocol.md "media"), sent to watches with the `media` cap
+ * after each connect and when the track, play state, position (seek) or volume changes.
+ * [active] false: nothing is playing or paused, the other fields but [access], [vol] and [muted]
+ * are absent. [access] false: the app may not read media sessions (Android notification access);
+ * buttons still work through media keys but nothing about the track is known.
+ */
+@Serializable
+@SerialName("media")
+data class Media(
+    override val id: Int,
+    val active: Boolean,
+    val access: Boolean = true,
+    /** The playing app's name. */
+    val app: String? = null,
+    val title: String? = null,
+    val artist: String? = null,
+    val album: String? = null,
+    val playing: Boolean = false,
+    /** Position in ms when this was sent; the watch advances it itself while [playing]. */
+    val pos: Long? = null,
+    /** Track length in ms, absent when unknown (live streams). */
+    val dur: Long? = null,
+    /** Volume of the player, 0..100. */
+    val vol: Int = 0,
+    val muted: Boolean = false,
+    /**
+     * Changes when the album art changes; absent when there is none. The watch asks for the art
+     * with `snap` of [ART_EID].
+     */
+    val art: String? = null
+) : WatchMessage() {
+    companion object {
+        const val CAP = "media"
+
+        /** The `snap` / `img` entity of the album art. */
+        const val ART_EID = "media"
+    }
+}
+
+/**
+ * Watch → phone: a media button ("media_cmd"). The phone acks, then sends a fresh [Media].
+ * [MediaOp.Queue] asks for the player's [Queue]; [MediaOp.PlayItem] plays the queue entry [qid].
+ */
+@Serializable
+@SerialName("media_cmd")
+data class MediaCommand(override val id: Int, val op: MediaOp, val qid: Long? = null) : WatchMessage()
+
+/**
+ * Phone → watch, the answer to `media_cmd` `queue`: part of the player's queue around the song
+ * that plays now ([cur], absent when the player doesn't say), in order. Empty when the player
+ * has no queue it shares.
+ */
+@Serializable
+@SerialName("queue")
+data class Queue(override val id: Int, val items: List<QueueEntry>, val cur: Long? = null) : WatchMessage() {
+    companion object {
+        const val MAX_ITEMS = 20
+    }
+}
+
+@Serializable
+data class QueueEntry(val qid: Long, val title: String, val artist: String? = null)
+
+@Serializable
+enum class MediaOp {
+    @SerialName("toggle")
+    Toggle,
+
+    @SerialName("next")
+    Next,
+
+    @SerialName("prev")
+    Prev,
+
+    @SerialName("vol_up")
+    VolumeUp,
+
+    @SerialName("vol_down")
+    VolumeDown,
+
+    /** Mutes, or unmutes when muted. */
+    @SerialName("mute")
+    Mute,
+
+    /** Asks for the queue. */
+    @SerialName("queue")
+    Queue,
+
+    /** Plays the queue entry `qid`. */
+    @SerialName("play_item")
+    PlayItem
 }
 
 @Serializable
@@ -220,7 +422,16 @@ fun WatchMessage.withId(id: Int): WatchMessage = when (this) {
     is Ack -> copy(id = id)
     is Time -> copy(id = id)
     is Weather -> copy(id = id)
+    is Hourly -> copy(id = id)
+    is Cameras -> copy(id = id)
+    is SnapRequest -> copy(id = id)
+    is CameraImage -> copy(id = id)
+    is FindPhone -> copy(id = id)
+    is Media -> copy(id = id)
+    is MediaCommand -> copy(id = id)
+    is Queue -> copy(id = id)
     is WatchSettings -> copy(id = id)
+    is StepsDay -> copy(id = id)
     is Ping -> copy(id = id)
     is Pong -> copy(id = id)
 }
