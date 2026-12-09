@@ -120,7 +120,7 @@ class DebugConfigureReceiver : BroadcastReceiver() {
                             "bridge=${container.bridgeStatus.running.value} " +
                             "notifications=${w.notifications.map { it.title }} " +
                             "states=${w.states.values.map { "${it.eid}:${it.st ?: if (it.on) "on" else "off"}" }} " +
-                            "confirm=${w.confirmUnlock} wake=${w.wakeSeconds} " +
+                            "confirm=${w.confirmUnlock} wake=${w.wakeSeconds} lock=${w.autoLockSeconds} " +
                             "weather=${w.weather?.let { x ->
                                 "${x.temp}${x.unit}|${x.cond}|${x.days.joinToString(",") {
                                     "${it.d}:${it.cond}:${it.hi}/${it.lo}"

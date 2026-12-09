@@ -63,7 +63,7 @@ In debug builds, `adb shell am broadcast -a com.venturewatch.companion.DEBUG_TES
 
 **Light control (T13).** `WatchCommandHandler` turns the watch's `cmd` messages into Home Assistant calls. `toggle` calls `light.toggle`. `set` calls `light.turn_off`, `light.turn_on` with `brightness_pct`, or plain `light.turn_on`. Brightness `set`s are coalesced per light in a 250 ms window. A light that isn't a favorite is acked `unknown_entity`, and an offline Home Assistant gives `ha_offline`. The watch shows the result only once HA's `state_changed` comes back as a `state` message. On the emulator, a change made in Home Assistant reached the Virtual Watch in about 0.2 s.
 
-**Locking the watch.** Hold the watch's button to lock it: the screen turns off and touches and presses do nothing. Hold it again to unlock. While it is locked, press twice to see the time and weather for a few seconds. Set how long in **Settings → Watch screen lock** (10 seconds by default).
+**Locking the watch.** The watch locks itself after 10 seconds without a touch or press. You can also hold the button to lock it: the screen turns off and touches and presses do nothing. Hold it again to unlock. While it is locked, press twice to see the time and weather for a few seconds. Set both times in **Settings → Watch screen lock**: auto-lock (10 s to 2 min, or never) and the double-press time (10 seconds by default).
 
 **Names on the watch.** Long Home Assistant names get cut off on the watch. In the **Lights** tab, each favourite has a **Name on watch** button for a short name (up to 16 characters). It only changes what the watch shows. **Use the Home Assistant name** undoes it.
 

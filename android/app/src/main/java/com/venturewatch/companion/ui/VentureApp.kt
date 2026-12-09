@@ -220,9 +220,16 @@ fun VentureApp(navController: NavHostController = rememberNavController()) {
                     val wakeSeconds by container.watchScreenSettings.wakeSeconds.collectAsStateWithLifecycle(
                         WatchScreenSettings.DEFAULT_WAKE_S
                     )
+                    val autoLock by container.watchScreenSettings.autoLockSeconds.collectAsStateWithLifecycle(
+                        WatchScreenSettings.DEFAULT_AUTO_LOCK_S
+                    )
                     WatchScreenSection(
                         wakeSeconds = wakeSeconds,
-                        onWakeSecondsChange = { scope.launch { container.watchScreenSettings.setWakeSeconds(it) } }
+                        onWakeSecondsChange = { scope.launch { container.watchScreenSettings.setWakeSeconds(it) } },
+                        autoLockSeconds = autoLock,
+                        onAutoLockSecondsChange = {
+                            scope.launch { container.watchScreenSettings.setAutoLockSeconds(it) }
+                        }
                     )
                     val weatherEntity by container.weatherSettings.entityId.collectAsStateWithLifecycle(null)
                     val weatherStates by container.weatherRepository.choices.collectAsStateWithLifecycle()

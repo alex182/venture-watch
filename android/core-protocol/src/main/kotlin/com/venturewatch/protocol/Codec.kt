@@ -74,7 +74,11 @@ object MessageCodec {
 
         is Ack -> if (msg.ack !in 0..0xFFFF) "ack out of range" else null
 
-        is WatchSettings -> if (msg.wakeS !in WatchSettings.WAKE_RANGE) "wake_s out of range" else null
+        is WatchSettings -> when {
+            msg.wakeS !in WatchSettings.WAKE_RANGE -> "wake_s out of range"
+            msg.lockS !in WatchSettings.LOCK_RANGE -> "lock_s out of range"
+            else -> null
+        }
 
         else -> null
     }

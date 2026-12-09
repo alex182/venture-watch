@@ -35,31 +35,47 @@ import com.venturewatch.companion.ui.theme.VentureColors
  * is locked (a long press of its button locks and unlocks).
  */
 @Composable
-fun WatchScreenSection(wakeSeconds: Int, onWakeSecondsChange: (Int) -> Unit) {
+fun WatchScreenSection(
+    wakeSeconds: Int,
+    onWakeSecondsChange: (Int) -> Unit,
+    autoLockSeconds: Int = WatchScreenSettings.DEFAULT_AUTO_LOCK_S,
+    onAutoLockSecondsChange: (Int) -> Unit = {}
+) {
     Text(
         stringResource(R.string.settings_section_watch_lock),
         style = MaterialTheme.typography.titleLarge,
         modifier = Modifier.semantics { heading() }
     )
     BodyText(stringResource(R.string.settings_watch_lock_detail))
+    Text(stringResource(R.string.settings_watch_auto_lock_label), style = MaterialTheme.typography.titleMedium)
+    RadioGroup(WatchScreenSettings.AUTO_LOCK_CHOICES, autoLockSeconds, onAutoLockSecondsChange) { s ->
+        when {
+            s == WatchScreenSettings.NEVER -> stringResource(R.string.settings_watch_auto_lock_never)
+            s % 60 == 0 -> pluralStringResource(R.plurals.settings_watch_minutes, s / 60, s / 60)
+            else -> pluralStringResource(R.plurals.settings_watch_wake_seconds, s, s)
+        }
+    }
     Text(stringResource(R.string.settings_watch_wake_label), style = MaterialTheme.typography.titleMedium)
+    RadioGroup(WatchScreenSettings.CHOICES, wakeSeconds, onWakeSecondsChange) { s ->
+        pluralStringResource(R.plurals.settings_watch_wake_seconds, s, s)
+    }
+}
+
+@Composable
+private fun RadioGroup(choices: List<Int>, selected: Int, onSelect: (Int) -> Unit, label: @Composable (Int) -> String) {
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        WatchScreenSettings.CHOICES.forEach { s ->
+        choices.forEach { s ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = MinTouchTarget)
                     .highVisibilityFocus(cornerRadius = 12.dp)
-                    .selectable(
-                        selected = s == wakeSeconds,
-                        role = Role.RadioButton,
-                        onClick = { onWakeSecondsChange(s) }
-                    )
+                    .selectable(selected = s == selected, role = Role.RadioButton, onClick = { onSelect(s) })
                     .padding(vertical = 4.dp)
             ) {
                 RadioButton(
-                    selected = s == wakeSeconds,
+                    selected = s == selected,
                     onClick = null,
                     colors = RadioButtonDefaults.colors(
                         selectedColor = VentureColors.Focus,
@@ -67,10 +83,7 @@ fun WatchScreenSection(wakeSeconds: Int, onWakeSecondsChange: (Int) -> Unit) {
                     )
                 )
                 Spacer(Modifier.width(16.dp))
-                Text(
-                    pluralStringResource(R.plurals.settings_watch_wake_seconds, s, s),
-                    style = MaterialTheme.typography.bodyLarge
-                )
+                Text(label(s), style = MaterialTheme.typography.bodyLarge)
             }
         }
     }

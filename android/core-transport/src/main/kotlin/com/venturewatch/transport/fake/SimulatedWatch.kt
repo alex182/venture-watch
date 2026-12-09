@@ -48,6 +48,8 @@ data class VirtualWatchState(
     val weather: Weather? = null,
     /** From the phone's `settings`: how long a double press shows the locked screen. */
     val wakeSeconds: Int = 10,
+    /** From `settings`: seconds idle before the watch locks itself; 0 = never. */
+    val autoLockSeconds: Int = 10,
     val confirmUntilMs: Long = 0
 ) {
     /** Local time on the watch now, in epoch seconds, or null before the first `time`. */
@@ -131,7 +133,7 @@ class SimulatedWatch(
             }
 
             is WatchSettings -> {
-                _state.update { it.copy(wakeSeconds = msg.wakeS) }
+                _state.update { it.copy(wakeSeconds = msg.wakeS, autoLockSeconds = msg.lockS) }
                 ch.respond(msg, ok = true)
             }
 

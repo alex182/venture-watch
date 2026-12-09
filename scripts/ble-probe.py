@@ -302,6 +302,9 @@ async def main():
         shot("notify-spec")
 
         step("time, entities and states")
+        # Auto-lock off for the run: the watch must not lock itself between steps.
+        m, _ = await link.send({"t": "settings", "wake_s": 10, "lock_s": 0}, mtu - 4)
+        check((await link.ack(m["id"]) or {}).get("ok") is True, "settings lock_s 0 (auto-lock off) acked")
         now = int(time.time())
         m, text = await link.send({"t": "time", "epoch": now, "tz_offset_min": 0}, mtu - 4)
         check((await link.ack(m["id"]) or {}).get("ok") is True, "time acked")
@@ -486,7 +489,7 @@ async def main():
             ser.write(b"b\n")
             check(await ser.expect("EV press (serial) ignored: locked"), "a press does nothing while locked")
             check(await link.recv(lambda x: x.get("t") == "cmd", 1) is None, "nothing sent while locked")
-            m, _ = await link.send({"t": "settings", "wake_s": 2}, mtu - 4)
+            m, _ = await link.send({"t": "settings", "wake_s": 2, "lock_s": 0}, mtu - 4)
             check((await link.ack(m["id"]) or {}).get("ok") is True, "settings wake_s 2 acked")
             ser.write(b"d\n")
             check(await ser.expect("EV double press (serial) while locked: screen on for 2 s"), "double press shows the screen")

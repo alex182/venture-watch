@@ -105,7 +105,13 @@
     <string name="lights_state_off">Off</string>
     <string name="locks_state_locked">Locked</string>
     <string name="settings_section_watch_lock">Watch screen lock</string>
-    <string name="settings_watch_lock_detail">Hold the watch button to lock it: the screen turns off and touches and presses do nothing. Hold it again to unlock. While it is locked, press the button twice to see the time without unlocking.</string>
+    <string name="settings_watch_lock_detail">The watch locks itself when you haven\'t touched it for a while: the screen turns off and touches and presses do nothing. You can also hold the button to lock it. Hold the button again to unlock. While it is locked, press the button twice to see the time without unlocking.</string>
+    <string name="settings_watch_auto_lock_label">Lock automatically after</string>
+    <string name="settings_watch_auto_lock_never">Never</string>
+    <plurals name="settings_watch_minutes">
+        <item quantity="one">1 minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
     <string name="settings_watch_wake_label">Show the time for</string>
     <plurals name="settings_watch_wake_seconds">
         <item quantity="one">1 second</item>

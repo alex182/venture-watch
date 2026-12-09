@@ -147,8 +147,8 @@ if [ "$WEATHER" != none ]; then
 fi
 
 # 10. Watch screen lock: the double-press wake time from Settings reaches the watch
-r=$(e2e dump); [[ $r == *"wake=10 "* ]] || fail "wake time (10 s default) on the virtual watch ($r)"
-pass "watch settings: double-press wake time reaches the watch"
+r=$(e2e dump); [[ $r == *"wake=10 lock=10 "* ]] || fail "wake and auto-lock (10 s defaults) on the virtual watch ($r)"
+pass "watch settings: wake time and auto-lock reach the watch"
 
 trap - ERR
 summary

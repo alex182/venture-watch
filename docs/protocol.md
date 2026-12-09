@@ -197,10 +197,10 @@ This message is for the watch's clock screen. The phone sends it only to a watch
 ### `settings` (phone → watch)
 
 ```json
-{"t":"settings","id":5,"wake_s":10}
+{"t":"settings","id":5,"wake_s":10,"lock_s":10}
 ```
 
-These are watch options from the phone app, sent after each connect and whenever one changes, only to watches whose `hello` caps include `settings`. `wake_s` (1–120) is how many seconds a double press of the button shows the screen while the watch is locked. Anything outside that range is `bad_field`.
+These are watch options from the phone app, sent after each connect and whenever one changes, only to watches whose `hello` caps include `settings`. `wake_s` (1–120) is how many seconds a double press of the button shows the screen while the watch is locked. `lock_s` (0–600, optional) is how many seconds without a touch or press before the watch locks itself and turns the screen off. 0 means never; when it's missing, the watch keeps its current value (10 at boot). Values outside these ranges are `bad_field`.
 
 ### `ping` / `pong`
 

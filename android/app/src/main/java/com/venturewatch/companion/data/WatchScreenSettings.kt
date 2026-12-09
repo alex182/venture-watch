@@ -15,9 +15,20 @@ class WatchScreenSettings(private val store: DataStore<Preferences>) {
         store.edit { it[WAKE] = seconds }
     }
 
+    /** Seconds without a touch or press before the watch locks itself; 0 = never. */
+    val autoLockSeconds: Flow<Int> = store.data.map { it[AUTO_LOCK] ?: DEFAULT_AUTO_LOCK_S }
+
+    suspend fun setAutoLockSeconds(seconds: Int) {
+        store.edit { it[AUTO_LOCK] = seconds }
+    }
+
     companion object {
         const val DEFAULT_WAKE_S = 10
         val CHOICES = listOf(5, 10, 20, 30, 60)
+        const val DEFAULT_AUTO_LOCK_S = 10
+        const val NEVER = 0
+        val AUTO_LOCK_CHOICES = listOf(10, 20, 30, 60, 120, NEVER)
         private val WAKE = intPreferencesKey("watch_wake_seconds")
+        private val AUTO_LOCK = intPreferencesKey("watch_auto_lock_seconds")
     }
 }

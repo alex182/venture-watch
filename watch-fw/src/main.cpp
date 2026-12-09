@@ -236,6 +236,7 @@ void onButtonPress(const char* source);
 void onLongPress(const char* source);
 void onDetailTap(int x, int y);
 void displayOn();
+void setLocked(bool lock, const char* source);
 void displayOff();
 void endPeek();
 void onTouchLongPress(int x, int y, const char* source);
@@ -250,6 +251,10 @@ bool screenLocked = false;  // long press: screen off, input ignored
 // Locked: a double press shows the clock for wakeSeconds (the phone's "settings"
 // message sets it), input still locked. peekUntil is 0 when the screen is off.
 uint16_t wakeSeconds = 10;
+// Unlocked and untouched for autoLockSeconds: lock (0 = never). Phone "settings" lock_s.
+uint16_t autoLockSeconds = 10;
+uint32_t lastActivity = 0;
+inline void markActivity() { lastActivity = millis(); }
 uint32_t peekUntil = 0;
 Screen screenBeforePeek = Screen::Clock;
 bool touchDown = false;
@@ -576,8 +581,13 @@ const char* apply(const char* t, JsonDocument& doc) {
   }
   if (strcmp(t, "settings") == 0) {
     if (!doc["wake_s"].is<int>() || doc["wake_s"] < 1 || doc["wake_s"] > 120) return kErrBadField;
+    if (!doc["lock_s"].isNull() && (!doc["lock_s"].is<int>() || doc["lock_s"] < 0 || doc["lock_s"] > 600)) {
+      return kErrBadField;
+    }
     wakeSeconds = doc["wake_s"].as<uint16_t>();
-    Serial.printf("EV settings: wake %u s\n", wakeSeconds);
+    if (!doc["lock_s"].isNull()) autoLockSeconds = doc["lock_s"].as<uint16_t>();
+    markActivity();  // a new timeout counts from now
+    Serial.printf("EV settings: wake %u s, auto-lock %u s\n", wakeSeconds, autoLockSeconds);
     return nullptr;
   }
   if (strcmp(t, "time") == 0) {
@@ -1169,6 +1179,7 @@ void handleSerial() {
       continue;
     }
     serialLine.trim();
+    if (serialLine != "i" && serialLine != "s" && serialLine != "r") markActivity();  // not for read-only commands
     if (serialLine == "t") {
       requestToggle("serial");
     } else if (serialLine == "s") {
@@ -1237,6 +1248,14 @@ void peek(const char* source) {
   Serial.printf("EV double press (%s) while locked: screen on for %u s\n", source, wakeSeconds);
 }
 
+void runAutoLock() {
+  if (screenLocked || autoLockSeconds == 0) return;
+  if (millis() - lastActivity >= autoLockSeconds * 1000UL) {
+    Serial.printf("EV idle for %u s\n", autoLockSeconds);
+    setLocked(true, "idle");
+  }
+}
+
 void runPeekTimer() {
   if (peekUntil != 0 && static_cast<int32_t>(millis() - peekUntil) >= 0) {
     endPeek();
@@ -1246,6 +1265,7 @@ void runPeekTimer() {
 }
 
 void onButtonPress(const char* source) {
+  if (!screenLocked) markActivity();
   if (screenLocked) {
     if (pressPending && millis() - firstPressAt < kDoublePressMs) {
       pressPending = false;
@@ -1329,10 +1349,15 @@ void setLocked(bool lock, const char* source) {
   } else {
     displayOn();
   }
-  Serial.printf("EV long press (%s): %s\n", source, lock ? "locked, screen off" : "unlocked, screen on");
+  if (!lock) markActivity();
+  Serial.printf("EV %s: %s\n", source, lock ? "locked, screen off" : "unlocked, screen on");
 }
 
-void onLongPress(const char* source) { setLocked(!screenLocked, source); }
+void onLongPress(const char* source) {
+  char why[32];
+  snprintf(why, sizeof(why), "long press (%s)", source);
+  setLocked(!screenLocked, why);
+}
 
 // Clock screen: a tap or a sideways swipe opens the Venture screen.
 // Venture screen: swipe up for the next control, down for the previous one, tap
@@ -1518,6 +1543,7 @@ void pollTouch() {
     }
     touchLastX = x;
     touchLastY = y;
+    markActivity();  // a finger on the screen keeps it awake
     if (!touchLongFired && vw::isLongPress(x - touchStartX, y - touchStartY, millis() - touchStartAt)) {
       touchLongFired = true;  // fires while the finger is still down; the lift then does nothing
       onTouchLongPress(touchStartX, touchStartY, "touch");
@@ -1646,6 +1672,7 @@ void loop() {
     }
   }
   runPeekTimer();
+  runAutoLock();
   if (dirty && (!screenLocked || peekUntil != 0)) render();
   delay(5);
 }

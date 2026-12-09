@@ -180,10 +180,16 @@ data class WeatherDay(val d: String, val cond: String, val hi: Int? = null, val 
  */
 @Serializable
 @SerialName("settings")
-data class WatchSettings(override val id: Int, @SerialName("wake_s") val wakeS: Int) : WatchMessage() {
+data class WatchSettings(
+    override val id: Int,
+    @SerialName("wake_s") val wakeS: Int,
+    /** Lock after this many seconds without a touch or press; 0 = never. */
+    @SerialName("lock_s") val lockS: Int = 10
+) : WatchMessage() {
     companion object {
         const val CAP = "settings"
         val WAKE_RANGE = 1..120
+        val LOCK_RANGE = 0..600
     }
 }
 
