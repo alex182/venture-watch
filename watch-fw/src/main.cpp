@@ -150,6 +150,25 @@ uint8_t linkTries = 0;
 uint32_t linkSettleAt = 0;  // 0: not settling
 uint32_t linkRetryAt = 0;   // 0: no retry pending
 
+// Advertising: NimBLE's default 30-60 ms for 30 s after boot or a disconnect, then
+// 0.5-1 s. The phone's reconnect backoff grows to 60 s anyway, so slow advertising
+// adds at most ~1 s to a reconnect. Units: 0.625 ms.
+constexpr uint16_t kAdvFastMin = 48, kAdvFastMax = 96;     // 30-60 ms
+constexpr uint16_t kAdvSlowMin = 800, kAdvSlowMax = 1600;  // 0.5-1 s
+constexpr uint32_t kAdvFastForMs = 30000;
+uint32_t advSlowAt = 0;  // 0: nothing scheduled
+
+void setAdvRate(bool slow) {
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  adv->setMinInterval(slow ? kAdvSlowMin : kAdvFastMin);
+  adv->setMaxInterval(slow ? kAdvSlowMax : kAdvFastMax);
+}
+
+void scheduleSlowAdv() {
+  advSlowAt = millis() + kAdvFastForMs;
+  if (advSlowAt == 0) advSlowAt = 1;
+}
+
 struct Pending {
   bool used = false;
   uint16_t id = 0;
@@ -1421,6 +1440,16 @@ void onLinkUpdated(uint16_t status) {
   if (isSlow != linkWantSlow && linkTries < kLinkMaxTries && linkSettleAt == 0 && linkRetryAt == 0) requestLink();
 }
 
+void runAdvertising() {
+  if (!advSlowAt || connected || static_cast<int32_t>(millis() - advSlowAt) < 0) return;
+  advSlowAt = 0;
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  adv->stop();
+  setAdvRate(true);
+  adv->start();
+  Serial.println("EV advertising slowly (0.5-1 s)");
+}
+
 void runLink() {
   if (linkSettleAt && static_cast<int32_t>(millis() - linkSettleAt) >= 0) {
     linkSettleAt = 0;
@@ -1450,6 +1479,10 @@ void onConnect(uint16_t conn) {
   linkSettleAt = millis() + kLinkSettleMs;
   if (linkSettleAt == 0) linkSettleAt = 1;
   setLinkMode(false);
+  // NimBLE restarts advertising by itself at the next disconnect, with the
+  // settings stored then, so they must be the fast ones already.
+  setAdvRate(false);
+  advSlowAt = 0;
   dirty = true;
 }
 
@@ -1458,6 +1491,7 @@ void onDisconnect() {
   connected = false;
   linkSettleAt = 0;
   linkRetryAt = 0;
+  scheduleSlowAdv();
   phoneHello = false;
   decoder.reset();
   seen.clear();
@@ -4269,7 +4303,9 @@ void setupBle() {
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   adv->addServiceUUID(kServiceUuid);
   adv->setScanResponse(true);  // the name goes in the scan response
+  setAdvRate(false);
   adv->start();
+  scheduleSlowAdv();
   Serial.printf("EV advertising as %s, service %s, fw %s\n", deviceName, kServiceUuid, kFwVersion);
 }
 
@@ -4374,6 +4410,7 @@ void loop() {
     }
   }
   runLink();
+  runAdvertising();
   runPeekTimer();
   runAutoLock();
   if (dirty && (!screenLocked || peekUntil != 0)) render();

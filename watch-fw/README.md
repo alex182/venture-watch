@@ -4,7 +4,7 @@ A small test firmware for the **LilyGO T-Watch 2020 V3**. It speaks the BLE prot
 
 ## What it does
 
-- Advertises the service UUID as `VentureWatch-XXXX`, where XXXX is the last 2 bytes of the Bluetooth MAC. The name is in the scan response. The preferred MTU is 247.
+- Advertises the service UUID as `VentureWatch-XXXX`, where XXXX is the last 2 bytes of the Bluetooth MAC. The name is in the scan response. The preferred MTU is 247. It advertises every 30–60 ms for 30 s after boot or a disconnect, then every 0.5–1 s to save battery while the phone is away (docs/ble.md).
 - `RX` (write and write without response), `TX` (notify) and `INFO` (read, `{"v":1,"fw":"0.1.0","bat":N}`, battery from the AXP202) work as the spec says. That includes frame reassembly, the hello handshake, acks, memory of the last 16 ids, `ping`/`pong`, and the 2 s timeout with 3 retries for its own `hello` and `cmd`.
 - Logs every reassembled message to serial at 115200 baud as `RX <json>`, every sent one as `TX <json>`, and everything else as `EV …`.
 - **Lights, switches and locks:** the `entities` list can mix all three. The Venture screen shows one item at a time, the *selected* one, with its position (`2/3`).
