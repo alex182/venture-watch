@@ -3752,6 +3752,39 @@ void selectItem(int delta, const char* how) {
 }
 
 // Long press: on the clock, open the Venture screen; there, select the next item.
+// Locked, the FT6336 goes into deep sleep (~0.1 mA instead of ~3-4 mA, LilyGO's
+// focaltech.h). Only a reset wakes it, and it reads zeros for ~300 ms after one
+// (see setupTouch()). Unlocking is always the button, never touch, so that's safe.
+bool touchAsleep = false;
+bool touchWaking = false;
+uint32_t touchWakeAt = 0;
+
+void touchWrite(uint8_t reg, uint8_t val) {
+  Wire1.beginTransmission(kTouchAddr);
+  Wire1.write(reg);
+  Wire1.write(val);
+  Wire1.endTransmission();
+}
+
+void touchSleep() {
+  if (!touchOk || touchAsleep) return;
+  touchWrite(0xA5, 0x03);  // FT6336 power mode register: deep sleep
+  touchAsleep = true;
+  touchWaking = false;
+  Serial.println("EV touch: deep sleep");
+}
+
+void touchWake() {
+  if (!touchOk || !touchAsleep) return;
+  digitalWrite(kPinTouchRst, LOW);
+  delay(20);  // as setupTouch()
+  digitalWrite(kPinTouchRst, HIGH);
+  touchAsleep = false;
+  touchWaking = true;  // pollTouch() waits 300 ms; a reset restores the boot defaults
+  touchWakeAt = millis();
+  Serial.println("EV touch: reset, ready in 300 ms");
+}
+
 // Long press of the button: lock (screen off, touch and presses ignored) or unlock
 // (screen on, back where it was). The panel sleeps and its backlight (GPIO 15) is off.
 void displayOff() {
@@ -3776,6 +3809,7 @@ void endPeek() {
 void setLocked(bool lock, const char* source) {
   if (lock == screenLocked) return;
   drainCheckpoint();
+  if (!lock) touchWake();  // first, so its 300 ms overlaps displayOn()'s 120 ms
   const bool wasOn = !screenLocked || peekUntil != 0;
   endPeek();
   screenLocked = lock;
@@ -3785,6 +3819,7 @@ void setLocked(bool lock, const char* source) {
   if (lock) {
     confirmIdx = -1;  // an unlock waiting for its second press is dropped
     displayOff();
+    touchSleep();
   } else if (wasOn) {
     dirty = true;  // already lit by a peek: just redraw the screen we came from
   } else {
@@ -4130,6 +4165,10 @@ bool readTouch(int& x, int& y) {
 
 void pollTouch() {
   if (!touchOk || screenLocked || millis() - lastTouchPoll < kTouchPollMs) return;
+  if (touchWaking) {
+    if (millis() - touchWakeAt < 300) return;
+    touchWaking = false;
+  }
   lastTouchPoll = millis();
   int x = 0, y = 0;
   if (readTouch(x, y)) {
