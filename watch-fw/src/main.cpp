@@ -70,11 +70,11 @@ NimBLECharacteristic* infoChr = nullptr;
 
 // ---- Events from the NimBLE task to loop() ---------------------------------
 
-enum class EvType : uint8_t { Frame, Connect, Disconnect, Mtu, Reason };
+enum class EvType : uint8_t { Frame, Connect, Disconnect, Mtu, Reason, ConnUpdate };
 struct Event {
   EvType type;
   uint16_t conn;
-  uint16_t len;  // frame length, the MTU (Mtu) or the disconnect reason (Reason)
+  uint16_t len;  // frame length, the MTU (Mtu), the disconnect reason (Reason) or the status (ConnUpdate)
   uint8_t data[256];
 };
 QueueHandle_t events;
@@ -102,11 +102,15 @@ class ServerCallbacks : public NimBLEServerCallbacks {
 
 // Extra GAP listener: NimBLE-Arduino 1.4 doesn't pass the disconnect reason
 // to NimBLEServerCallbacks, and it tells a radio problem from a hang-up
-// (0x208 supervision timeout, 0x213 the phone disconnected).
+// (0x208 supervision timeout, 0x213 the phone disconnected). It also reports
+// link settings updates, so loop() can log what the phone granted.
 int gapListener(ble_gap_event* event, void*) {
   if (event->type == BLE_GAP_EVENT_DISCONNECT) {
     postEvent(EvType::Reason, event->disconnect.conn.conn_handle, nullptr,
               static_cast<size_t>(event->disconnect.reason));
+  } else if (event->type == BLE_GAP_EVENT_CONN_UPDATE) {
+    postEvent(EvType::ConnUpdate, event->conn_update.conn_handle, nullptr,
+              static_cast<size_t>(event->conn_update.status));
   }
   return 0;
 }
@@ -128,6 +132,23 @@ bool phoneHello = false;
 uint16_t nextId = 0;
 vw::FrameDecoder decoder;
 vw::IdMemory seen;
+
+// BLE link settings follow the lock state. Unlocked: 15-30 ms, no latency (fast
+// commands). Locked: the watch may skip up to 9 connection events, so the phone's
+// messages wait at most (9 + 1) x 50 ms = 0.5 s, while the radio wakes far less.
+// The watch sends nothing while locked, and unlocking switches back at once.
+// Units: interval 1.25 ms, timeout 10 ms; timeout > (1 + latency) x max interval x 2.
+struct LinkParams {
+  uint16_t itvlMin, itvlMax, latency, timeout;
+};
+constexpr LinkParams kLinkFast{12, 24, 0, 400};  // 15-30 ms, no latency, 4 s
+constexpr LinkParams kLinkSlow{24, 40, 9, 600};  // 30-50 ms, may skip 9 events, 6 s
+constexpr uint32_t kLinkSettleMs = 10000;        // stay fast after connecting (first sync)
+constexpr uint8_t kLinkMaxTries = 3;
+bool linkWantSlow = false;
+uint8_t linkTries = 0;
+uint32_t linkSettleAt = 0;  // 0: not settling
+uint32_t linkRetryAt = 0;   // 0: no retry pending
 
 struct Pending {
   bool used = false;
@@ -1361,6 +1382,56 @@ void handleMessage(const char* msg, size_t len) {
   }
 }
 
+void requestLink() {
+  if (!connected) return;
+  const LinkParams& p = linkWantSlow ? kLinkSlow : kLinkFast;
+  ble_gap_upd_params u = {};
+  u.itvl_min = p.itvlMin;
+  u.itvl_max = p.itvlMax;
+  u.latency = p.latency;
+  u.supervision_timeout = p.timeout;
+  u.min_ce_len = BLE_GAP_INITIAL_CONN_MIN_CE_LEN;
+  u.max_ce_len = BLE_GAP_INITIAL_CONN_MAX_CE_LEN;
+  linkTries++;
+  const int rc = ble_gap_update_params(connHandle, &u);
+  Serial.printf("EV link: asking for %s settings (try %u, rc %d)\n", linkWantSlow ? "slow" : "fast", linkTries, rc);
+  // An update already in progress: ask again once it's done. That doesn't count as
+  // a try, so a quick run of locks and unlocks still ends on the right settings.
+  linkRetryAt = 0;
+  if (rc == BLE_HS_EALREADY) {
+    linkTries--;
+    linkRetryAt = millis() + 1000;
+    if (linkRetryAt == 0) linkRetryAt = 1;
+  }
+}
+
+void setLinkMode(bool slow) {
+  linkWantSlow = slow;
+  linkTries = 0;
+  requestLink();
+}
+
+// Loop side of BLE_GAP_EVENT_CONN_UPDATE: log what the phone granted, retry on a mismatch.
+void onLinkUpdated(uint16_t status) {
+  ble_gap_conn_desc d;
+  if (!connected || ble_gap_conn_find(connHandle, &d) != 0) return;
+  Serial.printf("EV link: status %u, interval %.2f ms, latency %u, timeout %u ms\n", status, d.conn_itvl * 1.25f,
+                d.conn_latency, d.supervision_timeout * 10u);
+  const bool isSlow = d.conn_latency > 0;
+  if (isSlow != linkWantSlow && linkTries < kLinkMaxTries && linkSettleAt == 0 && linkRetryAt == 0) requestLink();
+}
+
+void runLink() {
+  if (linkSettleAt && static_cast<int32_t>(millis() - linkSettleAt) >= 0) {
+    linkSettleAt = 0;
+    setLinkMode(screenLocked);
+  }
+  if (linkRetryAt && static_cast<int32_t>(millis() - linkRetryAt) >= 0) {
+    linkRetryAt = 0;
+    requestLink();
+  }
+}
+
 void onConnect(uint16_t conn) {
   drainCheckpoint();
   connected = true;
@@ -1375,13 +1446,18 @@ void onConnect(uint16_t conn) {
   // Ask for a forgiving link: 15-30 ms interval, no latency, 4 s supervision
   // timeout. Linux centrals default to 420 ms, which a busy adapter (scanning
   // while connected) easily misses. The central may refuse; that's fine.
-  server->updateConnParams(conn, 12, 24, 0, 400);
+  // Fast for the first sync; after kLinkSettleMs the settings follow the lock.
+  linkSettleAt = millis() + kLinkSettleMs;
+  if (linkSettleAt == 0) linkSettleAt = 1;
+  setLinkMode(false);
   dirty = true;
 }
 
 void onDisconnect() {
   drainCheckpoint();
   connected = false;
+  linkSettleAt = 0;
+  linkRetryAt = 0;
   phoneHello = false;
   decoder.reset();
   seen.clear();
@@ -1434,6 +1510,9 @@ void processEvents() {
         Serial.printf("EV disconnect reason 0x%03x%s\n", e.len,
                       e.len == 0x208 ? " (supervision timeout: radio link lost)"
                       : e.len == 0x213 ? " (the phone disconnected)" : "");
+        break;
+      case EvType::ConnUpdate:
+        if (connected && e.conn == connHandle) onLinkUpdated(e.len);
         break;
       case EvType::Mtu:
         mtu = e.len;
@@ -3713,6 +3792,7 @@ void setLocked(bool lock, const char* source) {
   }
   if (!lock) markActivity();
   Serial.printf("EV %s: %s\n", source, lock ? "locked, screen off" : "unlocked, screen on");
+  if (connected && linkSettleAt == 0) setLinkMode(lock);
 }
 
 void onLongPress(const char* source) {
@@ -4254,6 +4334,7 @@ void loop() {
       dirty = true;
     }
   }
+  runLink();
   runPeekTimer();
   runAutoLock();
   if (dirty && (!screenLocked || peekUntil != 0)) render();
