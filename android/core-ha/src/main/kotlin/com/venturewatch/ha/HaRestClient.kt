@@ -61,6 +61,36 @@ class HaRestClient(private val http: OkHttpClient) {
         }
     }
 
+    /**
+     * The camera's current picture (`GET /api/camera_proxy/<entity>`), usually a JPEG, or null if
+     * Home Assistant has none or can't be reached. Pictures over [maxBytes] are refused.
+     */
+    suspend fun cameraSnapshot(
+        baseUrl: String,
+        token: String,
+        entityId: String,
+        maxBytes: Long = 8_000_000
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val request = try {
+            Request.Builder()
+                .url(baseUrl.trimEnd('/') + "/api/camera_proxy/" + entityId)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+        } catch (_: IllegalArgumentException) {
+            return@withContext null
+        }
+        try {
+            http.newCall(request).execute().use { response ->
+                val body = response.body
+                if (response.code != 200 || body.contentLength() > maxBytes) return@use null
+                body.bytes().takeIf { it.isNotEmpty() && it.size <= maxBytes }
+            }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     private fun isApiRunning(body: String): Boolean = try {
         json.parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.content == "API running."
     } catch (_: IllegalArgumentException) {

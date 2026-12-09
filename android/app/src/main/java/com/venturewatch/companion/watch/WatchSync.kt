@@ -4,22 +4,36 @@ import android.util.Log
 import com.venturewatch.companion.bridge.BridgeStatus
 import com.venturewatch.companion.bridge.LastCommand
 import com.venturewatch.companion.bridge.LastNotification
+import com.venturewatch.companion.camera.CameraSnapshots
 import com.venturewatch.companion.data.FavoritesRepository
 import com.venturewatch.companion.diag.LogCategory
 import com.venturewatch.companion.diag.Summaries
+import com.venturewatch.companion.findphone.PhoneFinder
 import com.venturewatch.companion.ha.LightsRepository
+import com.venturewatch.companion.media.PhoneMedia
+import com.venturewatch.companion.steps.StepsStore
 import com.venturewatch.ha.EntityState
 import com.venturewatch.protocol.Ack
+import com.venturewatch.protocol.CameraInfo
+import com.venturewatch.protocol.Cameras
 import com.venturewatch.protocol.Command
 import com.venturewatch.protocol.Entities
 import com.venturewatch.protocol.EntityInfo
+import com.venturewatch.protocol.FindPhone
+import com.venturewatch.protocol.Hourly
+import com.venturewatch.protocol.Media
+import com.venturewatch.protocol.MediaCommand
+import com.venturewatch.protocol.MediaOp
 import com.venturewatch.protocol.Notify
+import com.venturewatch.protocol.SnapRequest
 import com.venturewatch.protocol.StateUpdate
+import com.venturewatch.protocol.StepsDay
 import com.venturewatch.protocol.Time
 import com.venturewatch.protocol.WatchSettings
 import com.venturewatch.protocol.Weather
 import com.venturewatch.transport.SendResult
 import com.venturewatch.transport.WatchLinkState
+import java.time.LocalDate
 import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
@@ -58,6 +72,20 @@ class WatchSync(
     private val watchNames: Flow<Map<String, String>> = flowOf(emptyMap()),
     /** Weather for the clock screen; sent only to watches with the `weather` cap. */
     private val weather: Flow<Weather?> = flowOf(null),
+    /** Hourly forecast per day of [weather]; sent only to watches with the `hourly` cap. */
+    private val hourly: Flow<List<Hourly>> = flowOf(emptyList()),
+    /** Cameras for the watch's Cameras app; sent only to watches with the `cameras` cap. */
+    private val cameras: Flow<List<CameraInfo>> = flowOf(emptyList()),
+    /** Answers the watch's picture requests; without it they are refused. */
+    private val snapshots: CameraSnapshots? = null,
+    /** Find my phone: the watch starts and stops it, and is told when it rings. */
+    private val phoneFinder: PhoneFinder? = null,
+    /** What is playing on the phone, for the watch's Music app; its buttons come back here. */
+    private val media: PhoneMedia? = null,
+    /** The daily step goal for the watch's Steps app (in `settings`). */
+    private val stepGoal: Flow<Int?> = flowOf(null),
+    /** Keeps the steps the watch sends; without it they are refused. */
+    private val steps: StepsStore? = null,
     private val log: (LogCategory, String) -> Unit = { _, text -> Log.i(TAG, text) }
 ) {
     private val commands = WatchCommandHandler(
@@ -85,6 +113,37 @@ class WatchSync(
                 if (msg is Command) {
                     log(LogCategory.Command, "from watch: ${Summaries.message(msg)}")
                     commands.handle(msg)
+                } else if (msg is FindPhone && phoneFinder != null) {
+                    log(LogCategory.Command, "from watch: ${Summaries.message(msg)}")
+                    if (msg.on) {
+                        val ok = phoneFinder.start("watch")
+                        watch.respond(msg, ok = ok, err = if (ok) null else Ack.ERR_FAILED)
+                    } else {
+                        phoneFinder.stop("watch")
+                        watch.respond(msg, ok = true)
+                    }
+                } else if (msg is StepsDay && steps != null) {
+                    val date = runCatching { LocalDate.parse(msg.date) }.getOrNull()
+                    if (date == null) {
+                        watch.respond(msg, ok = false, err = Ack.ERR_BAD_FIELD)
+                    } else {
+                        steps.put(date, msg.hours)
+                        watch.respond(msg, ok = true)
+                    }
+                } else if (msg is MediaCommand && media != null) {
+                    log(LogCategory.Command, "from watch: ${Summaries.message(msg)}")
+                    val ok = media.command(msg.op, msg.qid)
+                    watch.respond(msg, ok = ok, err = if (ok) null else Ack.ERR_FAILED)
+                    if (ok && msg.op == MediaOp.Queue) {
+                        scope.launch {
+                            val q = media.queue()
+                            log(LogCategory.Watch, "queue for the watch: ${q.items.size} songs")
+                            watch.send(q)
+                        }
+                    }
+                } else if (msg is SnapRequest && snapshots != null) {
+                    log(LogCategory.Command, "from watch: ${Summaries.message(msg)}")
+                    snapshots.handle(msg)
                 } else {
                     log(LogCategory.Error, "from watch, not expected: ${Summaries.message(msg)}")
                     watch.respond(msg, ok = false, err = Ack.ERR_UNKNOWN_TYPE)
@@ -110,19 +169,51 @@ class WatchSync(
         val caps = (watch.state.value as? WatchLinkState.Connected)?.info?.caps.orEmpty()
         if (WatchSettings.CAP in caps) {
             launch {
-                screenSettings.distinctUntilChanged().collect { (wake, lock) ->
-                    watch.send(WatchSettings(0, wakeS = wake, lockS = lock))
+                combine(screenSettings, stepGoal) { s, g -> s to g }.distinctUntilChanged().collect { (s, goal) ->
+                    watch.send(WatchSettings(0, wakeS = s.first, lockS = s.second, stepGoal = goal))
                 }
             }
         }
         if (Weather.CAP in caps) {
+            val withHours = Hourly.CAP in caps
             launch {
                 var sentAny = false
-                weather.distinctUntilChanged().collect { w ->
-                    if (w == null && !sentAny) return@collect // nothing to clear
-                    watch.send(w ?: Weather(0, cond = ""))
-                    sentAny = w != null
-                }
+                var sentWeather: Weather? = null
+                val sentHours = mutableMapOf<Int, Hourly>()
+                combine(weather, if (withHours) hourly else flowOf(emptyList())) { w, h -> w to h }
+                    .distinctUntilChanged()
+                    .collect { (w, hours) ->
+                        if (w != sentWeather && (w != null || sentAny)) {
+                            watch.send(w ?: Weather(0, cond = ""))
+                            sentAny = w != null
+                            sentWeather = w
+                            // The watch drops hours for days it no longer has.
+                            val dayCount = w?.days?.size ?: 0
+                            sentHours.keys.removeAll { it >= dayCount }
+                        }
+                        val dayCount = sentWeather?.days?.size ?: 0
+                        for (h in hours) {
+                            if (h.day >= dayCount || sentHours[h.day] == h) continue
+                            watch.send(h)
+                            sentHours[h.day] = h
+                        }
+                    }
+            }
+        }
+        if (FindPhone.CAP in caps && phoneFinder != null) {
+            launch {
+                phoneFinder.ringing.collect { watch.send(FindPhone(0, it)) }
+            }
+        }
+        if (Media.CAP in caps && media != null) {
+            launch {
+                // A StateFlow: changes made while a send waits for its ack become one fresh message.
+                media.changes.collect { watch.send(media.now()) }
+            }
+        }
+        if (Cameras.CAP in caps) {
+            launch {
+                cameras.distinctUntilChanged().collect { watch.send(Cameras(0, it)) }
             }
         }
         var sentEntities: List<EntityInfo>? = null

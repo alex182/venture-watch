@@ -131,4 +131,110 @@ size_t colorSwatches(bool ct, bool rgb, const char** out, size_t max);
 
 const char* gestureName(Gesture g);
 
+// ---- Navigation: menu button, app drawer, scrolling lists (240x240) ----------
+
+// Screens with a header have a menu (hamburger) or back button in the top-left corner.
+constexpr int kHeaderH = 44;
+constexpr int kMenuHitW = 64;
+inline bool inMenuButton(int x, int y, int headerH = kHeaderH) { return x >= 0 && x < kMenuHitW && y >= 0 && y < headerH; }
+
+// The app drawer: a panel on the left with one row per app, from the top (no header:
+// 8 apps fill the screen; a tap beside the panel or a swipe left closes it).
+constexpr int kDrawerW = 200;
+constexpr int kDrawerRowsTop = 0;
+constexpr int kDrawerRowH = 30;
+constexpr int kDrawerClose = -2;  // a tap outside the panel
+// Which app row (0..appCount-1) is at (x, y); kDrawerClose outside the panel;
+// -1 on the panel but below the last row.
+int drawerHit(int x, int y, size_t appCount);
+
+// A list of `count` rows of rowH px from y = top, showing `visible` rows from `first`.
+// Returns the row index under y, or -1.
+int rowAt(int y, int top, int rowH, size_t first, size_t visible, size_t count);
+// Scrolls a list by `pages` screens (a page is visible rows, overlap rows kept),
+// clamped so the last page is full. Returns the new first row.
+size_t scrollList(size_t first, size_t count, size_t visible, int pages, size_t overlap = 0);
+
+// Word wrap: splits text into lines no wider than maxW according to width(), which
+// measures a NUL-terminated string. Breaks after spaces when it can, mid-word when
+// a word alone is too wide. Returns the number of lines (at most maxLines; *cut is
+// set when text was left over).
+struct TextLine {
+  uint16_t start;
+  uint16_t len;
+};
+using TextWidthFn = int (*)(const char* s, void* ctx);
+size_t wrapText(const char* text, int maxW, TextWidthFn width, void* ctx, TextLine* lines, size_t maxLines,
+                bool* cut = nullptr);
+
+// Find phone: one big button (Ring phone / Stop) between these lines.
+constexpr int kFindBtnTop = 56, kFindBtnBottom = 176;
+inline bool inFindButton(int y) { return y >= kFindBtnTop && y < kFindBtnBottom; }
+
+// ---- Music -------------------------------------------------------------------
+
+// The album art (asked for as a 96x96 picture of "media"), the progress bar, and a row
+// of 4 buttons at the bottom: prev / play-pause / next / volume, or in volume mode
+// down / mute / up / back.
+constexpr int kArtSide = 96;
+constexpr int kArtX = 6, kArtY = 50;
+constexpr int kMusicBarY = 154, kMusicBarH = 6;
+constexpr int kMusicBtnTop = 188;
+constexpr int kMusicBtnX0 = 2, kMusicBtnW = 57, kMusicBtnGap = 2;
+// Which button (0..3) is at x, y; -1 elsewhere.
+int musicButtonAt(int x, int y);
+// "m:ss", or "h:mm:ss" from an hour; ms < 0: "-:--".
+void formatTrackTime(int64_t ms, char* out, size_t n);
+// The position now: pos was at watch time `at` (ms) and moves on while playing,
+// never past dur (dur <= 0: unknown). pos < 0: unknown, stays so.
+int64_t trackPosition(int64_t pos, uint32_t at, uint32_t now, bool playing, int64_t dur);
+
+// ---- Steps ----------------------------------------------------------------------
+
+// Steps per hour of a local day; the watch keeps the last kStepDays days, oldest first.
+constexpr size_t kStepDays = 7;
+struct StepDay {
+  int32_t day;  // local days since 1970-01-01
+  uint16_t hours[24];
+};
+// The local day number and hour of a Unix time, at tzOffsetMin minutes from UTC.
+int32_t localDay(int64_t epoch, int tzOffsetMin);
+int localHour(int64_t epoch, int tzOffsetMin);
+// "2026-12-09" for a day number.
+void formatDay(int32_t day, char* out, size_t n);
+// Adds n steps to (day, hour): a new day goes after the others (the oldest is dropped
+// when kStepDays are kept); an older day that is still kept gets them too; older ones
+// are dropped. Hours saturate at 65535.
+void addSteps(StepDay* days, size_t& count, int32_t day, int hour, uint32_t n);
+uint32_t dayTotal(const StepDay& d);
+// The steps since the last reading: the counter only grows, except when the sensor was
+// reset (then everything it says is new).
+uint32_t stepDelta(uint32_t last, uint32_t now);
+// 12345 -> "12,345".
+void formatThousands(uint32_t v, char* out, size_t n);
+
+// ---- Cameras ------------------------------------------------------------------
+
+// Decodes base64 (RFC 4648, with or without '=' padding) into out. Returns the number
+// of bytes, or -1 on a character that isn't base64 or if out is too small.
+long base64Decode(const char* in, size_t inLen, uint8_t* out, size_t outMax);
+
+// Cameras list: rows of kCamRowH px from the top of the list, kCamVisible at once.
+// Each row: the name, then the picture on the left and a Refresh button on the right.
+constexpr int kCamRowH = 97;
+constexpr size_t kCamVisible = 2;
+constexpr int kThumbW = 112, kThumbH = 63;  // 16:9
+constexpr int kCamPicX = 4, kCamPicTop = 30;  // the picture, from the row's top
+constexpr int kCamBtnX = 124;                 // the Refresh button: x 124-232, beside the picture
+enum class CamHit { None, Open, Refresh };
+// What a tap at x, yInRow (from the row's top) does.
+CamHit cameraRowHit(int x, int yInRow);
+
+// One camera full screen (240x240): a back button top left, Refresh bottom right.
+constexpr int kFullSide = 240;
+constexpr int kCamBackW = 64, kCamBackH = 56;
+constexpr int kCamRefreshX = 128, kCamRefreshY = 188;  // the Refresh button: bottom right
+enum class CamViewHit { None, Back, Refresh };
+CamViewHit cameraViewHit(int x, int y);
+
 }  // namespace vw

@@ -7,6 +7,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.venturewatch.companion.bridge.BridgeSettings
 import com.venturewatch.companion.bridge.BridgeStatus
 import com.venturewatch.companion.bridge.LastNotification
+import com.venturewatch.companion.camera.CameraPictures
+import com.venturewatch.companion.camera.CameraRepository
+import com.venturewatch.companion.camera.CameraSnapshots
 import com.venturewatch.companion.data.AndroidKeystoreKey
 import com.venturewatch.companion.data.EncryptedSecretStore
 import com.venturewatch.companion.data.FavoritesRepository
@@ -20,13 +23,20 @@ import com.venturewatch.companion.diag.EventLog
 import com.venturewatch.companion.diag.LogCategory
 import com.venturewatch.companion.diag.LogFormat
 import com.venturewatch.companion.diag.Summaries
+import com.venturewatch.companion.findphone.AlarmRinger
+import com.venturewatch.companion.findphone.FindPhoneNotification
+import com.venturewatch.companion.findphone.PhoneFinder
 import com.venturewatch.companion.ha.HaConnectionManager
 import com.venturewatch.companion.ha.LightsRepository
 import com.venturewatch.companion.ha.connectionWanted
+import com.venturewatch.companion.media.MediaBridge
 import com.venturewatch.companion.notify.NotificationForwarder
 import com.venturewatch.companion.notify.NotifyMapping
 import com.venturewatch.companion.notify.NotifyStore
 import com.venturewatch.companion.notify.PhoneNotifications
+import com.venturewatch.companion.steps.StepReminders
+import com.venturewatch.companion.steps.StepsSettings
+import com.venturewatch.companion.steps.StepsStore
 import com.venturewatch.companion.ui.settings.ApiChecker
 import com.venturewatch.companion.watch.WatchManager
 import com.venturewatch.companion.watch.WatchSync
@@ -40,6 +50,7 @@ import com.venturewatch.transport.ble.AndroidGattFactory
 import com.venturewatch.transport.ble.BleScanner
 import com.venturewatch.transport.ble.BleWatchTransport
 import com.venturewatch.transport.fake.FakeWatchTransport
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +114,24 @@ class AppContainer(context: Context) {
         weatherSettings.entityId,
         log = { eventLog.log(LogCategory.Ha, it) }
     )
+
+    /** Find my phone (rung from the watch); stopped on the watch, in the app or from its notification. */
+    val phoneFinder = PhoneFinder(
+        appScope,
+        AlarmRinger(app),
+        FindPhoneNotification(app),
+        log = { eventLog.log(LogCategory.Watch, it) }
+    )
+
+    val stepsSettings = StepsSettings(app.settingsStore)
+
+    /** Steps from the watch, by day and hour. */
+    val stepsStore = StepsStore(File(app.filesDir, "steps.json"), log = { eventLog.log(LogCategory.Error, it) })
+
+    /** What is playing on the phone, for the watch's Music app (needs notification access). */
+    val mediaBridge = MediaBridge(app, appScope, log = { eventLog.log(LogCategory.Watch, it) })
+
+    val cameraRepository = CameraRepository(appScope, haClient, log = { eventLog.log(LogCategory.Ha, it) })
 
     val haConnectionManager = HaConnectionManager(
         settingsRepository,
@@ -169,7 +198,37 @@ class AppContainer(context: Context) {
             w to l
         },
         weather = weatherRepository.report,
+        hourly = weatherRepository.hourly,
+        cameras = cameraRepository.cameras,
+        phoneFinder = phoneFinder,
+        media = mediaBridge,
+        stepGoal = stepsSettings.goal,
+        steps = stepsStore,
+        snapshots = CameraSnapshots(
+            appScope,
+            cameras = { cameraRepository.cameras.value },
+            haConnected = { haClient.state.value == HaConnectionState.Connected },
+            fetch = { eid ->
+                val token = settingsRepository.token()
+                token?.let { haRestClient.cameraSnapshot(settingsRepository.current().baseUrl, it, eid) }
+            },
+            fit = CameraPictures::forWatch,
+            respond = { req, ok, err -> watchManager.respond(req, ok, err) },
+            send = { watchManager.send(it) },
+            artwork = mediaBridge::artwork,
+            log = { eventLog.log(LogCategory.Watch, it) }
+        ),
         log = eventLog::log
+    )
+
+    /** At the reminder hours, the watch says how many steps are left to the goal. */
+    val stepReminders = StepReminders(
+        appScope,
+        stepsSettings,
+        stepsStore,
+        linkUp = watchManager.state.map { it is WatchLinkState.Connected },
+        send = { watchManager.send(it) },
+        log = { eventLog.log(LogCategory.Notify, it) }
     )
 
     fun start() {
@@ -200,6 +259,9 @@ class AppContainer(context: Context) {
         }
         lightsRepository.start()
         weatherRepository.start()
+        cameraRepository.start()
+        mediaBridge.start()
+        stepReminders.start()
         haConnectionManager.start()
         watchSync.start()
         notificationForwarder.start()

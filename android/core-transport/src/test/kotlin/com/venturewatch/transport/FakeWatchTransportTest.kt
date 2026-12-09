@@ -40,7 +40,13 @@ class FakeWatchTransportTest {
         val s = t.state.value as WatchLinkState.Connected
         assertEquals("Virtual Watch", s.info.name)
         assertEquals(1, s.info.protocolVersion)
-        assertEquals(listOf("notify", "lights", "switches", "locks", "vibrate", "weather", "settings"), s.info.caps)
+        assertEquals(
+            listOf(
+                "notify", "lights", "switches", "locks", "vibrate", "weather", "hourly", "cameras", "find", "media",
+                "settings"
+            ),
+            s.info.caps
+        )
         assertEquals("Venture Phone", t.watch.state.value.phoneName)
         t.disconnect()
         assertEquals(WatchLinkState.Disconnected, t.state.value)

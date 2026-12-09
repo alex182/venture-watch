@@ -133,8 +133,12 @@ Unlocking from the watch takes two presses: the first shows "Press again", and a
 
 The dev Home Assistant has a fake **Front Door** lock and a fake **Coffee Maker** switch for testing (`ha-dev/config/template.yaml`).
 
+## Cameras on the watch
+
+The watch's Cameras app shows every `camera.*` entity in Home Assistant, up to 12, sorted by name. Nothing to set up: the app fetches each picture from `/api/camera_proxy/<entity>` with the same token, when the watch asks for one. The dev Home Assistant gets a test camera, `camera.test_camera` (a Local File camera showing `ha-dev/config/cameras/test_camera.jpg`), from `scripts/ha_test_camera.py`; `configuration.yaml` allows that folder with `allowlist_external_dirs`.
+
 ## Weather on the watch
 
-The watch's clock screen can show the current weather and a short forecast (today and the next day, with highs and lows). In the app, go to **Settings → Weather on the watch** and pick a Home Assistant `weather.*` entity, or **None**. The app lists every weather entity Home Assistant has. If there are none, add a weather integration first, such as Met.no. The forecast comes from the `weather.get_forecasts` service (daily), which every current weather integration supports. The app fetches it when it connects and then every 30 minutes. Current conditions update as soon as the entity changes. Below the list, the app shows exactly what it sent to the watch.
+The watch's clock screen can show the current weather and a short forecast (today and the next day, with highs and lows). Tap the weather on the watch for 7 days, and tap a day for its hourly forecast. In the app, go to **Settings → Weather on the watch** and pick a Home Assistant `weather.*` entity, or **None**. The app lists every weather entity Home Assistant has. If there are none, add a weather integration first, such as Met.no. The forecast comes from the `weather.get_forecasts` service: daily, which every current weather integration supports, and hourly, which most do (Met.no gives about 2 days of hours). Days without hours show "No hourly forecast" on the watch. The app fetches it when it connects and then every 30 minutes. Current conditions update as soon as the entity changes. Below the list, the app shows exactly what it sent to the watch.
 
 The dev Home Assistant has a template weather entity, `weather.dev_weather` (Partly cloudy, 21 °C, with 3 fixed forecast days), for testing.

@@ -124,6 +124,30 @@
     <string name="settings_weather_now">Sent to the watch: %1$s.</string>
     <string name="settings_weather_now_and_days">Sent to the watch: %1$s. Forecast: %2$s.</string>
     <string name="settings_section_locks">Locks</string>
+    <string name="nav_steps">Steps</string>
+    <string name="steps_today">Today</string>
+    <string name="steps_this_week">This week</string>
+    <string name="steps_week_of">Week of %1$s</string>
+    <string name="steps_count">%1$s steps</string>
+    <string name="steps_to_go">%1$s to go to your goal of %2$s</string>
+    <string name="steps_goal_reached">Goal of %1$s reached</string>
+    <string name="steps_none_yet">No steps yet. The watch counts your steps and sends them to the phone while it is connected.</string>
+    <string name="steps_by_hour">By hour</string>
+    <string name="steps_no_steps_day">No steps this day.</string>
+    <string name="steps_chart_description">Steps by hour. The busiest hour was %1$d:00 with %2$s steps.</string>
+    <string name="settings_section_steps">Steps</string>
+    <string name="settings_steps_goal_label">Daily goal</string>
+    <string name="settings_steps_goal_less">Lower the goal by 500</string>
+    <string name="settings_steps_goal_more">Raise the goal by 500</string>
+    <string name="settings_steps_reminders_label">Step reminders on the watch</string>
+    <string name="settings_steps_reminders_detail">At the hours you pick, the watch buzzes with today\'s steps and how many are left to your goal.</string>
+    <string name="settings_steps_hours_label">Remind me at:</string>
+    <string name="settings_section_music">Music on the watch</string>
+    <string name="settings_music_detail">The watch\'s Music app controls whatever is playing on this phone. To show the song, artist, album art and time, Android needs you to give Venture Watch notification access. The app uses it only to see what is playing; it does not read your notifications. Without it, play, pause, skip and volume still work.</string>
+    <string name="settings_music_allowed">Notification access: allowed</string>
+    <string name="settings_music_not_allowed">Notification access: not allowed</string>
+    <string name="settings_music_allow">Allow notification access</string>
+    <string name="settings_music_change">Change notification access</string>
     <string name="settings_locks_unlock_label">Allow unlocking from the watch</string>
     <string name="settings_locks_unlock_detail">Locking from the watch always works. To unlock, the watch asks you to press the button a second time. Turn this off to only allow locking.</string>
     <string name="locks_state_unlocked">Unlocked</string>
@@ -263,4 +287,12 @@
         <item quantity="one">%1$d hour</item>
         <item quantity="other">%1$d hours</item>
     </plurals>
+    <!-- Find my phone -->
+    <string name="find_channel">Find my phone</string>
+    <string name="find_ringing_title">Finding your phone</string>
+    <string name="find_ringing_text">Your watch is ringing this phone. Tap Stop when you have found it.</string>
+    <string name="find_stop">Stop</string>
+    <string name="home_find_label">Find my phone</string>
+    <string name="home_find_ringing">Ringing at full volume. It stops by itself after 5 minutes.</string>
+    <string name="home_find_stop">Stop ringing</string>
 </resources>

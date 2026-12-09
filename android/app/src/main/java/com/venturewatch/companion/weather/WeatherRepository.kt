@@ -5,6 +5,7 @@ import com.venturewatch.ha.HaConnectionState
 import com.venturewatch.ha.HaWebSocketClient
 import com.venturewatch.ha.ServiceTarget
 import com.venturewatch.ha.asStateChanged
+import com.venturewatch.protocol.Hourly
 import com.venturewatch.protocol.Weather
 import java.time.Instant
 import java.time.ZoneId
@@ -27,7 +28,7 @@ import kotlinx.serialization.json.put
 
 /**
  * The weather for the watch, from the HA `weather.*` entity in [entityId]. Current conditions
- * follow the entity's state changes; the daily forecast (`weather.get_forecasts`) is fetched
+ * follow the entity's state changes; the daily and hourly forecasts (`weather.get_forecasts`) are fetched
  * on connect and at most every [FORECAST_REFRESH_MS]. [report] is null when none is chosen.
  */
 class WeatherRepository(
@@ -41,11 +42,16 @@ class WeatherRepository(
     private val _report = MutableStateFlow<Weather?>(null)
     val report: StateFlow<Weather?> = _report.asStateFlow()
 
+    /** The hourly forecast, one entry per day of [report] (same order); empty when none. */
+    private val _hourly = MutableStateFlow<List<Hourly>>(emptyList())
+    val hourly: StateFlow<List<Hourly>> = _hourly.asStateFlow()
+
     /** Every `weather.*` entity in HA, for the Settings picker. */
     private val _choices = MutableStateFlow<List<EntityState>>(emptyList())
     val choices: StateFlow<List<EntityState>> = _choices.asStateFlow()
 
     private var forecast: JsonArray? = null
+    private var hourlyForecast: JsonArray? = null
     private var forecastFor: String? = null
     private var forecastAt = 0L
 
@@ -54,7 +60,10 @@ class WeatherRepository(
             combine(ha.state, entityId) { s, id ->
                 (s == HaConnectionState.Connected) to id
             }.collectLatest { (up, id) ->
-                if (id == null) _report.value = null // cleared at once, even offline
+                if (id == null) { // cleared at once, even offline
+                    _report.value = null
+                    _hourly.value = emptyList()
+                }
                 if (!up) return@collectLatest
                 val all = runCatching { ha.getStates() }.getOrNull() ?: return@collectLatest
                 _choices.value = all.filter { it.domain == DOMAIN }.sortedBy { it.displayName.lowercase() }
@@ -80,23 +89,27 @@ class WeatherRepository(
     private suspend fun update(id: String, entity: EntityState) {
         val now = clockMs()
         if (forecastFor != id || now - forecastAt >= FORECAST_MIN_GAP_MS) {
-            forecast = fetchForecast(id)
+            forecast = fetchForecast(id, "daily")
+            hourlyForecast = fetchForecast(id, "hourly")
             forecastFor = id
             forecastAt = now
         }
         val z = zone()
-        _report.value = WeatherBuilder.build(entity, forecast, z, Instant.ofEpochMilli(now).atZone(z).toLocalDate())
+        val at = Instant.ofEpochMilli(now).atZone(z)
+        _hourly.value = WeatherBuilder.hourly(forecast, hourlyForecast, z, at)
+        _report.value = WeatherBuilder.build(entity, forecast, z, at.toLocalDate())
     }
 
-    private suspend fun fetchForecast(id: String): JsonArray? = runCatching {
+    /** [type] is `daily` or `hourly`; null when the entity doesn't offer it. */
+    private suspend fun fetchForecast(id: String, type: String): JsonArray? = runCatching {
         val response = ha.callServiceForResponse(
             DOMAIN,
             "get_forecasts",
-            buildJsonObject { put("type", "daily") },
+            buildJsonObject { put("type", type) },
             ServiceTarget(id)
         )
         ((response?.get(id) as? JsonObject)?.get("forecast") as? JsonArray)
-    }.onFailure { log("weather: no forecast for $id (${it.message})") }.getOrNull()
+    }.onFailure { log("weather: no $type forecast for $id (${it.message})") }.getOrNull()
 
     companion object {
         const val DOMAIN = "weather"

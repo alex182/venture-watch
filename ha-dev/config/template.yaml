@@ -81,7 +81,7 @@
       turn_off:
         - action: input_boolean.turn_off
           target: {entity_id: input_boolean.coffee_maker_power}
-# Fake weather for the watch's clock screen: today and the next days.
+# Fake weather for the watch: today and the next 6 days, and 36 hours.
 - weather:
     - name: Dev Weather
       unique_id: venture_dev_weather
@@ -91,8 +91,24 @@
       humidity_template: "{{ 60 }}"
       forecast_daily_template: >-
         {% set d = now().date() %}
-        {{ [
-          {'datetime': (d | string), 'condition': 'rainy', 'temperature': 24, 'templow': 15},
-          {'datetime': ((d + timedelta(days=1)) | string), 'condition': 'sunny', 'temperature': 20, 'templow': 12},
-          {'datetime': ((d + timedelta(days=2)) | string), 'condition': 'snowy', 'temperature': 2, 'templow': -3}
-        ] }}
+        {% set days = [
+          ('rainy', 24, 15, 80), ('sunny', 20, 12, 0), ('snowy', 2, -3, 60), ('partlycloudy', 8, -2, 10),
+          ('cloudy', 10, 1, 20), ('pouring', 12, 6, 90), ('sunny', 11, 5, 0)
+        ] %}
+        {% set ns = namespace(out=[]) %}
+        {% for c, hi, lo, pop in days %}
+          {% set ns.out = ns.out + [{'datetime': ((d + timedelta(days=loop.index0)) | string), 'condition': c,
+              'temperature': hi, 'templow': lo, 'precipitation_probability': pop}] %}
+        {% endfor %}
+        {{ ns.out }}
+      # 36 hours from the start of this hour, so the watch gets today's and tomorrow's hours.
+      forecast_hourly_template: >-
+        {% set start = now().replace(minute=0, second=0, microsecond=0) %}
+        {% set conds = ['rainy', 'cloudy', 'partlycloudy', 'sunny', 'clear-night', 'pouring'] %}
+        {% set ns = namespace(out=[]) %}
+        {% for i in range(36) %}
+          {% set t = start + timedelta(hours=i) %}
+          {% set ns.out = ns.out + [{'datetime': t.isoformat(), 'condition': conds[t.hour % 6],
+              'temperature': 14 + (t.hour % 12) - 4, 'precipitation_probability': (t.hour * 7) % 100}] %}
+        {% endfor %}
+        {{ ns.out }}

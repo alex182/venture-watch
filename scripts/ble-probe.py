@@ -305,6 +305,18 @@ async def main():
         # Auto-lock off for the run: the watch must not lock itself between steps.
         m, _ = await link.send({"t": "settings", "wake_s": 10, "lock_s": 0}, mtu - 4)
         check((await link.ack(m["id"]) or {}).get("ok") is True, "settings lock_s 0 (auto-lock off) acked")
+        if ser:
+            # It may have locked itself before the settings arrived: unlock it.
+            ser.write(b"i\n")
+            deadline = time.monotonic() + 3
+            status = None
+            while status is None or not status.startswith("EV status"):
+                status = await asyncio.to_thread(ser.next_line, deadline)
+                if status is None:
+                    break
+            if status and "locked=1" in status:
+                ser.write(b"n\n")
+                check(await ser.expect("EV long press (serial): unlocked, screen on"), "unlocked the watch first")
         now = int(time.time())
         m, text = await link.send({"t": "time", "epoch": now, "tz_offset_min": 0}, mtu - 4)
         check((await link.ack(m["id"]) or {}).get("ok") is True, "time acked")
@@ -482,6 +494,29 @@ async def main():
             ser.write(b"w\n")
             check(await ser.expect("EV swipe left: clock screen"), "swipe sideways shows the clock")
             shot("touch-clock")
+
+            step("weather: tap it on the clock for 7 days, tap a day for its hours")
+            m, _ = await link.send({"t": "weather", "cond": "Partly cloudy", "temp": 21, "unit": "C", "days": [
+                {"d": "Today", "cond": "Rain", "hi": 24, "lo": 15, "pop": 80},
+                {"d": "Wed", "cond": "Sunny", "hi": 20, "lo": 12}]}, mtu - 4)
+            check((await link.ack(m["id"]) or {}).get("ok") is True, "weather with rain chance acked")
+            m, _ = await link.send({"t": "hourly", "day": 0, "hours": [
+                {"h": 14, "cond": "Rain", "temp": 20, "pop": 70}, {"h": 15, "cond": "Cloudy", "temp": 19}]}, mtu - 4)
+            check((await link.ack(m["id"]) or {}).get("ok") is True, "hourly for today acked")
+            check(await ser.expect("EV hourly: day 0, 2 hours"), "watch stored 2 hours for today")
+            m, _ = await link.send({"t": "hourly", "day": 7, "hours": []}, mtu - 4)
+            a = await link.ack(m["id"]) or {}
+            check(a.get("ok") is False and a.get("err") == "bad_field", "hourly for day 7 is bad_field")
+            ser.write(b"T 120 160\n")
+            check(await ser.expect("EV tap on the weather: weather screen"), "a tap on the weather opens it")
+            shot("weather")
+            ser.write(b"T 120 70\n")
+            check(await ser.expect("EV forecast day: hours screen"), "a tap on Today opens its hours")
+            shot("weather-hours")
+            ser.write(b"T 120 20\n")
+            check(await ser.expect("EV back: weather screen"), "back from the hours")
+            ser.write(b"d\n")
+            check(await ser.expect("EV double press: clock screen"), "double press goes to the clock")
 
             step("long press locks: screen off, presses and touch ignored; long press again unlocks")
             ser.write(b"n\n")

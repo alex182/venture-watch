@@ -43,7 +43,7 @@ fun homeState(container: AppContainer): Flow<HomeUiState> {
             watchChosen = kind == TransportKind.Virtual || saved != null
         )
     }
-    return combine(
+    val withBridge = combine(
         connections,
         container.bridgeStatus.running,
         container.bridgeSettings.startOnBoot,
@@ -52,6 +52,7 @@ fun homeState(container: AppContainer): Flow<HomeUiState> {
     ) { s, running, boot, notification, command ->
         s.copy(bridgeRunning = running, startOnBoot = boot, lastNotification = notification, lastCommand = command)
     }
+    return combine(withBridge, container.phoneFinder.ringing) { s, ringing -> s.copy(findRinging = ringing) }
 }
 
 /** The Home tab with its Android plumbing: permissions, battery optimization, the service. */
@@ -110,7 +111,8 @@ fun HomeRoute(container: AppContainer, onOpenSettings: () -> Unit) {
                     )
                 )
             },
-            openSettings = onOpenSettings
+            openSettings = onOpenSettings,
+            stopFindPhone = { container.phoneFinder.stop("app") }
         )
     )
 }

@@ -6,6 +6,7 @@ import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TouchApp
@@ -39,7 +40,9 @@ data class HomeUiState(
     val bridgeRunning: Boolean = false,
     val startOnBoot: Boolean = false,
     val lastNotification: LastNotification? = null,
-    val lastCommand: LastCommand? = null
+    val lastCommand: LastCommand? = null,
+    /** Find my phone is ringing. */
+    val findRinging: Boolean = false
 )
 
 /** Things only Android can tell (permissions, battery optimization); refreshed on resume. */
@@ -55,13 +58,23 @@ class HomeActions(
     val allowLocalNetwork: () -> Unit = {},
     val allowBackground: () -> Unit = {},
     val openAppSettings: () -> Unit = {},
-    val openSettings: () -> Unit = {}
+    val openSettings: () -> Unit = {},
+    val stopFindPhone: () -> Unit = {}
 )
 
 @Composable
 fun HomeScreen(state: HomeUiState, system: HomeSystemState, actions: HomeActions) {
     val res = LocalResources.current
     ScreenColumn(title = stringResource(R.string.nav_home)) {
+        if (state.findRinging) {
+            StatusCard(
+                label = stringResource(R.string.home_find_label),
+                value = stringResource(R.string.home_find_ringing),
+                icon = Icons.Outlined.NotificationsActive,
+                tone = StatusTone.Warning
+            )
+            BigButton(stringResource(R.string.home_find_stop), actions.stopFindPhone)
+        }
         SwitchRow(
             title = stringResource(R.string.home_bridge_label),
             detail = stringResource(if (state.bridgeRunning) R.string.home_bridge_on else R.string.home_bridge_off),

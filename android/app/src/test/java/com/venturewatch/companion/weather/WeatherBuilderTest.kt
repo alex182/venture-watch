@@ -1,10 +1,13 @@
 package com.venturewatch.companion.weather
 
 import com.venturewatch.ha.EntityState
+import com.venturewatch.protocol.Hourly
 import com.venturewatch.protocol.Weather
 import com.venturewatch.protocol.WeatherDay
+import com.venturewatch.protocol.WeatherHour
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -46,11 +49,54 @@ class WeatherBuilderTest {
                 days = listOf(
                     WeatherDay("Today", "Rain", 24, 15),
                     WeatherDay("Wed", "Storms, rain", 20, 12),
-                    WeatherDay("Thu", "Sleet", 2, -3)
+                    WeatherDay("Thu", "Sleet", 2, -3),
+                    WeatherDay("Fri", "Sunny", 5, 0)
                 )
             ),
             w
         )
+    }
+
+    @Test
+    fun sevenDaysWithRainChance() {
+        val days = (0..9).joinToString(",") { i ->
+            val pop = if (i == 1) ""","precipitation_probability":40""" else ""
+            """{"datetime":"${today.plusDays(i.toLong())}","condition":"sunny","temperature":$i$pop}"""
+        }
+        val w = WeatherBuilder.build(entity("sunny", "{}"), forecast("[$days]"), zone, today)
+        assertEquals(listOf("Today", "Wed", "Thu", "Fri", "Sat", "Sun", "Mon"), w.days.map { it.d })
+        assertEquals(listOf(null, 40, null, null, null, null, null), w.days.map { it.pop })
+    }
+
+    @Test
+    fun hourlyIsGroupedByForecastDay() {
+        val daily = forecast(
+            """[
+            {"datetime":"2026-12-08T12:00:00-06:00","condition":"rainy","temperature":24},
+            {"datetime":"2026-12-09T12:00:00-06:00","condition":"sunny","temperature":20},
+            {"datetime":"2026-12-10T12:00:00-06:00","condition":"sunny","temperature":20}
+            ]"""
+        )
+        // UTC times: 21:00 UTC is 15:00 in Chicago; 06:00 UTC on the 9th is still the 8th there.
+        val hourly = forecast(
+            """[
+            {"datetime":"2026-12-08T19:00:00+00:00","condition":"sunny","temperature":10},
+            {"datetime":"2026-12-08T21:00:00+00:00","condition":"rainy","temperature":12.4,"precipitation_probability":70},
+            {"datetime":"2026-12-09T05:00:00+00:00","condition":"cloudy","temperature":8},
+            {"datetime":"2026-12-09T06:00:00+00:00","condition":"fog","temperature":7}
+            ]"""
+        )
+        val now = ZonedDateTime.of(2026, 12, 8, 14, 30, 0, 0, zone) // 13:00 and earlier have passed
+        val h = WeatherBuilder.hourly(daily, hourly, zone, now)
+        assertEquals(
+            listOf(
+                Hourly(0, 0, listOf(WeatherHour(15, "Rain", 12, 70), WeatherHour(23, "Cloudy", 8))),
+                Hourly(0, 1, listOf(WeatherHour(0, "Fog", 7))),
+                Hourly(0, 2, emptyList())
+            ),
+            h
+        )
+        assertEquals(emptyList<Hourly>(), WeatherBuilder.hourly(null, hourly, zone, now))
     }
 
     @Test
