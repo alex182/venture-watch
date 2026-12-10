@@ -3821,12 +3821,15 @@ void touchWake() {
 
 // Long press of the button: lock (screen off, touch and presses ignored) or unlock
 // (screen on, back where it was). The panel sleeps and its backlight (GPIO 15) is off.
+// The backlight rail (AXP202 LDO2) is off too, as LilyGO's closeBL() / openBL() do.
 void displayOff() {
   ledcWrite(kBlChannel, 0);
   tft.writecommand(0x10);  // ST7789 SLPIN
+  if (axpOk) axp.setPowerOutPut(AXP202_LDO2, AXP202_OFF);
 }
 
 void displayOn() {
+  if (axpOk) axp.setPowerOutPut(AXP202_LDO2, AXP202_ON);  // still 3.3 V from setupPower()
   tft.writecommand(0x11);  // SLPOUT; the panel needs ~120 ms before drawing
   delay(120);
   dirty = true;
